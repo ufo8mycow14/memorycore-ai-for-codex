@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 from collections import OrderedDict
+from datetime import datetime, timezone
 from pathlib import Path
 from scripts.vector_pipeline import BrokerClient, RERANKER_NAME, FAST_RERANKER_NAME, DEFAULT_RERANKER_NAME
 from scripts.resource_budget import ResourceBudget, sqlite_cache_budget
@@ -22,7 +23,8 @@ from scripts.index_telemetry import IndexLatency, IndexStages
 from scripts.shared_models import SharedModels
 from scripts.verification_jobs import VerificationJobs
 from scripts.resource_limits import InferenceLimits
-from scripts.memory_policy import check_text
+from scripts.memory_policy import check_text, read_bounded
+from scripts.knowledge_layer import MAX_SOURCE, SourceRoot, relative_path
 
 
 def unique_object(pairs):
@@ -310,7 +312,8 @@ class QueryModels(ModelPool):
 
 
 class MultiplexBroker:
-    def __init__(self,binary,config,environment=None,maintenance=False):
+    def __init__(self,binary,config,environment=None,maintenance=False,on_mutation=None):
+        self.on_mutation=on_mutation
         self.temporary=None
         if maintenance:
             self.temporary=tempfile.TemporaryDirectory(prefix="memory-index-host-")
@@ -402,10 +405,13 @@ class MultiplexBroker:
                 self.pending.pop(key,None)
 
     def admin(self,session,action,arguments):
-        response=self.exchange({"session":session,"id":uuid.uuid4().hex,"operation":"admin",
-                                "arguments":{"action":action,"arguments":arguments}})
+        request={"session":session,"id":uuid.uuid4().hex,"operation":"admin",
+                 "arguments":{"action":action,"arguments":arguments}}
+        response=self.exchange(request)
         if "error" in response:
             raise ValueError("Index maintenance rejected")
+        if self.on_mutation is not None and (response.get("lane")=="write" or interactive_request_is_write(request)):
+            self.on_mutation(session,action,arguments)
         return response["result"]
 
     def close(self):
@@ -646,6 +652,339 @@ class Embeddings:
             self.model.close()
 
 
+def _file_fingerprint(path):
+    """Return a cheap, payload-free disk change fingerprint for a vault or WAL file."""
+    path=Path(path)
+    try:
+        st=path.stat()
+    except OSError:
+        return None
+    head=b""
+    tail=b""
+    try:
+        with path.open("rb") as stream:
+            head=stream.read(100)
+            if st.st_size>100:
+                stream.seek(max(0,st.st_size-64))
+                tail=stream.read(64)
+    except OSError:
+        return None
+    return (st.st_mtime_ns,st.st_size,hashlib.sha256(head+tail).digest())
+
+
+def _vault_fingerprint(database_path):
+    if not database_path:
+        return None
+    base=str(database_path)
+    return (_file_fingerprint(base),_file_fingerprint(base+"-wal"))
+
+
+def _extract_packet_records(response):
+    """Extract (source_paths, earliest_valid_to_epoch) from a compact recall tool response."""
+    result=response.get("result") if isinstance(response,dict) else None
+    tool_result=result.get("result") if isinstance(result,dict) else None
+    if not isinstance(tool_result,dict):
+        return None,None
+    text=""
+    for item in tool_result.get("content",[]):
+        if isinstance(item,dict) and item.get("type")=="text" and isinstance(item.get("text"),str):
+            text+=item["text"]
+    if not text:
+        return None,None
+    try:
+        body=json.loads(text)
+    except json.JSONDecodeError:
+        return None,None
+    if not isinstance(body,dict) or not isinstance(body.get("packet"),str):
+        return None,None
+    lines=body["packet"].splitlines()
+    if len(lines)<2 or not lines[0].startswith("Memory data; "):
+        return None,None
+    try:
+        shared=json.loads(lines[0].split("; ",1)[1])
+    except (IndexError,json.JSONDecodeError):
+        return None,None
+    if not isinstance(shared,dict):
+        return None,None
+    sources=[]
+    earliest_valid_to=None
+    for line in lines[1:-1]:
+        if not line.strip():
+            continue
+        try:
+            row=json.loads(line)
+        except json.JSONDecodeError:
+            return None,None
+        if not isinstance(row,dict):
+            return None,None
+        merged={**shared,**row}
+        source=merged.get("source")
+        if isinstance(source,str) and source:
+            sources.append((source,merged.get("source_hash")))
+        valid_to=merged.get("valid_to")
+        if isinstance(valid_to,str) and valid_to:
+            try:
+                parsed=datetime.fromisoformat(valid_to.replace("Z","+00:00"))
+                if parsed.tzinfo is None:
+                    parsed=parsed.replace(tzinfo=timezone.utc)
+                epoch=parsed.timestamp()
+                if earliest_valid_to is None or epoch<earliest_valid_to:
+                    earliest_valid_to=epoch
+            except ValueError:
+                return None,None
+    return sources,earliest_valid_to
+
+
+def _hash_bound_source(root,rel):
+    """Safely read a bounded relative file under root (no symlinks/reparse points) and return its SHA-256."""
+    from pathlib import PurePosixPath
+    relative_path(rel)
+    path=root
+    for part in PurePosixPath(rel).parts:
+        path=path/part
+        info=path.lstat()
+        if path.is_symlink() or getattr(info,"st_file_attributes",0)&0x400:
+            raise ValueError("source links are not supported")
+    resolved=path.resolve(strict=True)
+    if not resolved.is_relative_to(root) or not resolved.is_file():
+        raise ValueError("source is outside the selected root")
+    with resolved.open("rb") as stream:
+        raw=read_bounded(stream,MAX_SOURCE)
+    if not raw:
+        raise ValueError("empty source")
+    return hashlib.sha256(raw).digest()
+
+
+def _snapshot_sources(session,paths):
+    """Hash every bound source file under the session's source_root safely (no symlinks)."""
+    root_path=session.get("source_root")
+    if not root_path:
+        return None
+    try:
+        reader=SourceRoot(root_path,redact_secrets=False)
+    except (OSError,ValueError):
+        return None
+    snapshot=[]
+    for rel in sorted(set(paths)):
+        try:
+            raw=reader.read(rel)
+        except (OSError,ValueError,SystemExit,UnicodeError):
+            return None
+        snapshot.append((rel,hashlib.sha256(raw).digest()))
+    return tuple(snapshot)
+
+
+def _sources_still_fresh(session,snapshot):
+    if not snapshot:
+        return True
+    root_path=session.get("source_root")
+    if not root_path:
+        return False
+    try:
+        root=Path(root_path).resolve(strict=True)
+        if not root.is_dir():
+            return False
+    except OSError:
+        return False
+    for rel,expected_digest in snapshot:
+        try:
+            if _hash_bound_source(root,rel)!=expected_digest:
+                return False
+        except (OSError,ValueError,SystemExit):
+            return False
+    return True
+
+
+class RecallPacketCache:
+    """Bounded, source-freshness-verified, DB-guarded cache for repeated recall packets.
+
+    Entries are partitioned by session, scope, arguments and model identities.
+    Every cache hit rechecks TTL, database/WAL fingerprint and bound source bytes
+    before returning, and entries are invalidated on any write or memory pressure.
+    """
+    def __init__(self,database_path=None,*,max_entries=128,max_bytes=2*1024**2,ttl_seconds=60.0,
+                 clock=time.monotonic,wall_clock=time.time):
+        self.database_path=database_path
+        self.max_entries=max(1,int(max_entries))
+        self.max_bytes=max(65536,int(max_bytes))
+        self.ttl_seconds=float(ttl_seconds)
+        self.clock=clock
+        self.wall_clock=wall_clock
+        self.lock=threading.Lock()
+        self.entries=OrderedDict()
+        self.cached_bytes=0
+        self.generations={}
+        self.memory_pressure=False
+        self.metrics={"hits":0,"misses":0,"stores":0,"evictions":0,"invalidations":0,"stale_rejections":0}
+
+    def generation(self,scope):
+        with self.lock:
+            return self.generations.get(scope,0)
+
+    def vault_state(self):
+        return _vault_fingerprint(self.database_path)
+
+    def key(self,session_id,scope,tool_name,arguments,model_identity,reranker_identity):
+        digest=hashlib.sha256(json.dumps(arguments,sort_keys=True,ensure_ascii=True,separators=(",",":")).encode()).hexdigest()
+        return (session_id,scope,tool_name,digest,model_identity,reranker_identity)
+
+    def get(self,key,session):
+        scope=key[1]
+        now_mono=self.clock()
+        now_wall=self.wall_clock()
+        with self.lock:
+            entry=self.entries.get(key)
+            if entry is None:
+                self.metrics["misses"]+=1
+                return None
+            if now_mono>=entry["expires_mono"] or (entry["expires_wall"] is not None and now_wall>=entry["expires_wall"]):
+                self._pop_locked(key)
+                self.metrics["evictions"]+=1
+                self.metrics["misses"]+=1
+                return None
+            expected_gen=self.generations.get(scope,0)
+            entry_db=entry["db_state"]
+            entry_sources=entry["sources"]
+            response=copy.deepcopy(entry["response"])
+            telemetry=copy.deepcopy(entry["telemetry"])
+        # Verify disk state outside the cache lock so I/O never blocks other scopes.
+        if entry_db is not None and self.vault_state()!=entry_db:
+            self.invalidate(scope)
+            with self.lock:
+                self.metrics["misses"]+=1
+            return None
+        if not _sources_still_fresh(session,entry_sources):
+            with self.lock:
+                if key in self.entries:
+                    self._pop_locked(key)
+                self.metrics["stale_rejections"]+=1
+                self.metrics["misses"]+=1
+            return None
+        with self.lock:
+            if self.generations.get(scope,0)!=expected_gen or key not in self.entries:
+                self.metrics["misses"]+=1
+                return None
+            self.entries.move_to_end(key)
+            self.metrics["hits"]+=1
+        return response,telemetry
+
+    def put(self,key,session,response,telemetry,*,expected_generation,db_state_before,verified_source_paths=None):
+        scope=key[1]
+        if self.memory_pressure:
+            return False
+        if not isinstance(response,dict) or "error" in response:
+            return False
+        result=response.get("result")
+        if not isinstance(result,dict) or "error" in result:
+            return False
+        vector_state=telemetry.get("vector_state")
+        reranker_state=telemetry.get("reranker_state")
+        if vector_state not in {"ready","unavailable"}:
+            return False
+        if reranker_state not in {None,"ready","no_eligible_candidates","unavailable_exact_only"}:
+            return False
+        if telemetry.get("excluded_inactive_or_unfresh",0):
+            return False
+        parsed_sources,earliest_valid_to=_extract_packet_records(response)
+        if parsed_sources is None:
+            return False
+        now_wall=self.wall_clock()
+        if earliest_valid_to is not None and earliest_valid_to<=now_wall+1.0:
+            return False
+        source_paths=list(verified_source_paths or [])
+        for path,_ in parsed_sources:
+            if path not in source_paths:
+                source_paths.append(path)
+        if not source_paths:
+            # Never cache empty or unbound packets: restored source files on disk
+            # would otherwise not trigger revalidation.
+            return False
+        source_snapshot=_snapshot_sources(session,source_paths)
+        if source_snapshot is None:
+            return False
+        # Verify the vault did not change between pre-call snapshot and post-call source read.
+        db_state_after=self.vault_state()
+        if db_state_before is not None and db_state_after!=db_state_before:
+            return False
+        clean_response=copy.deepcopy(response)
+        clean_response.pop("semantic_host",None)
+        clean_telemetry=copy.deepcopy(telemetry)
+        size=len(json.dumps(clean_response,ensure_ascii=False,separators=(",",":")).encode())
+        if size>self.max_bytes:
+            return False
+        entry={
+            "response":clean_response,
+            "telemetry":clean_telemetry,
+            "sources":source_snapshot,
+            "db_state":db_state_after,
+            "expires_mono":self.clock()+self.ttl_seconds,
+            "expires_wall":earliest_valid_to,
+            "size":size,
+        }
+        with self.lock:
+            if self.memory_pressure or self.generations.get(scope,0)!=expected_generation:
+                return False
+            if key in self.entries:
+                self._pop_locked(key)
+            self.entries[key]=entry
+            self.cached_bytes+=size
+            self.entries.move_to_end(key)
+            self.metrics["stores"]+=1
+            self._trim_locked()
+        return True
+
+    def _pop_locked(self,key):
+        entry=self.entries.pop(key,None)
+        if entry is not None:
+            self.cached_bytes=max(0,self.cached_bytes-entry["size"])
+        return entry
+
+    def _trim_locked(self):
+        limit=0 if self.memory_pressure else self.max_bytes
+        while self.entries and (len(self.entries)>self.max_entries or self.cached_bytes>limit):
+            _,entry=self.entries.popitem(last=False)
+            self.cached_bytes=max(0,self.cached_bytes-entry["size"])
+            self.metrics["evictions"]+=1
+
+    def set_memory_pressure(self,pressured):
+        with self.lock:
+            self.memory_pressure=bool(pressured)
+            if self.memory_pressure:
+                self._trim_locked()
+
+    def invalidate(self,scope=None):
+        with self.lock:
+            if scope is None:
+                scopes={key[1] for key in self.entries} | set(self.generations)
+                for item in scopes:
+                    self.generations[item]=self.generations.get(item,0)+1
+                removed=len(self.entries)
+                self.entries.clear()
+                self.cached_bytes=0
+            else:
+                self.generations[scope]=self.generations.get(scope,0)+1
+                keys=[key for key in self.entries if key[1]==scope]
+                removed=len(keys)
+                for key in keys:
+                    self._pop_locked(key)
+            self.metrics["invalidations"]+=1
+        return removed
+
+    def snapshot(self):
+        with self.lock:
+            return {
+                **self.metrics,
+                "entries":len(self.entries),
+                "scopes":len({key[1] for key in self.entries}),
+                "bytes":self.cached_bytes,
+            }
+
+    def close(self):
+        with self.lock:
+            self.entries.clear()
+            self.cached_bytes=0
+
+
 class MemoryHost:
     def __init__(self,binary,config,cache,environment=None,model=None,resource_policy=None):
         configuration=json.loads(Path(config).read_text(encoding="utf-8"),object_pairs_hook=unique_object)
@@ -662,9 +1001,18 @@ class MemoryHost:
         self.rerank_deadline_seconds=float(policy.pop("rerank_deadline_seconds",.25))
         if not 0 < self.rerank_deadline_seconds <= .25:
             raise ValueError("Invalid rerank deadline")
+        packet_cache_ttl=float(policy.pop("packet_cache_ttl_seconds",60.0))
+        packet_cache_entries=int(policy.pop("packet_cache_entries",128))
+        if packet_cache_ttl < 0 or packet_cache_entries < 0:
+            raise ValueError("Invalid packet cache configuration")
         self.interactive_lock=threading.Lock()
         self.interactive_inflight=0
         self.interactive_writes=0
+        self.packet_cache=(RecallPacketCache(
+            configuration.get("database"),
+            max_entries=packet_cache_entries,
+            ttl_seconds=packet_cache_ttl,
+        ) if packet_cache_ttl > 0 and packet_cache_entries > 0 else None)
         self.budget=ResourceBudget(**policy)
         # Inference must leave headroom for the broker and host inside the total budget.
         self.containment=InferenceLimits(self.budget.cpu_percent*.8,self.budget.current().get("memory_limit_bytes",0),
@@ -677,7 +1025,7 @@ class MemoryHost:
             broker_environment["MEMORYCORE_AI_INDEX_CACHE_BYTES"]=str(index_budget)
             self.sqlite_cache_bytes=sqlite_cache_budget(self.budget.current().get("memory_limit_bytes",0),readers)
             broker_environment["MEMORYCORE_AI_SQLITE_CACHE_BYTES"]=str(self.sqlite_cache_bytes)
-            self.broker=MultiplexBroker(binary,config,broker_environment)
+            self.broker=MultiplexBroker(binary,config,broker_environment,on_mutation=self._on_broker_mutation)
             self.maintenance=self.broker
         except Exception:
             if self.broker:
@@ -729,7 +1077,19 @@ class MemoryHost:
         self.retention_worker=threading.Thread(target=self.retention_loop,daemon=True)
         self.retention_worker.start()
 
+    def _on_broker_mutation(self,session_id,action,arguments):
+        if action in {"vector-claim","vector-release","vector-put"}:
+            return
+        scope=self.sessions.get(session_id,{}).get("scope")
+        if scope:
+            if getattr(self,"packet_cache",None) is not None:
+                self.packet_cache.invalidate(scope)
+            if action in {"purge","lifecycle","chat-event","project-event","archive-cleanup","prune","import","replace-source"}:
+                self.invalidate_scope(scope)
+
     def invalidate_scope(self,scope):
+        if getattr(self,"packet_cache",None) is not None:
+            self.packet_cache.invalidate(scope)
         if self.embeddings:
             self.embeddings.invalidate(scope,methods={"rerank"})
         with self.passage_lock:
@@ -804,6 +1164,10 @@ class MemoryHost:
                     self.index_metrics["commit_batches"]+=1
                     self.index_metrics["stored"]+=receipt["stored"]
                     self.index_metrics["stale"]+=receipt["stale"]
+                    if receipt["stored"] and getattr(self,"packet_cache",None) is not None:
+                        scope=self.sessions.get(session,{}).get("scope")
+                        if scope:
+                            self.packet_cache.invalidate(scope)
                     self.index_latency.observe(receipt.get("indexing_enqueued_ms", [None]*receipt["stored"]),
                                                time.time_ns()//1_000_000)
                     if receipt["stale"]:
@@ -882,6 +1246,8 @@ class MemoryHost:
             state=self.budget.current()
             if self.embeddings:
                 self.embeddings.set_memory_pressure(state["memory_pressure"])
+            if getattr(self,"packet_cache",None) is not None:
+                self.packet_cache.set_memory_pressure(state["memory_pressure"])
             # Index writes share the single durable writer with foreground
             # requests. Let an in-flight interactive exchange finish first so
             # maintenance cannot extend its writer queue; pending leases stay
@@ -978,11 +1344,46 @@ class MemoryHost:
         telemetry={}
         timings={}
         admission={"query":{"reason":"model_not_ready"},"rerank":{"reason":"not_attempted"}}
+        packet_cache=getattr(self,"packet_cache",None)
+        cache_key=None
+        cache_gen=None
+        db_state_before=None
+        model_id=self.embeddings.model.identity if self.embeddings else None
+        reranker_id=getattr(self.embeddings.model,"reranker_identity",None) if self.embeddings else None
+        if enhanced and packet_cache is not None:
+            cache_key=packet_cache.key(request["session"],session["scope"],outer.get("name"),args,model_id,reranker_id)
+            cache_gen=packet_cache.generation(session["scope"])
+            db_state_before=packet_cache.vault_state()
+            hit_start=time.perf_counter()
+            cached=packet_cache.get(cache_key,session)
+            if cached is not None:
+                cached_response,cached_telemetry=cached
+                cached_response["id"]=request["id"]
+                if isinstance(cached_response.get("result"),dict):
+                    cached_response["result"]["id"]=request["id"]
+                cached_telemetry["packet_cache"]="hit"
+                cached_response["semantic_host"]={
+                    "indexing_scopes":len(self.index_sessions),"index_errors":self.index_errors,
+                    "resource_limited":self.budget.current()["pressured"],
+                    "foreground":self.embeddings.model.state() if self.embeddings else None,
+                    "background":self.background.state() if self.background else None,
+                    "embedding":dict(self.embeddings.metrics) if self.embeddings else {},
+                    "index":dict(self.index_metrics,latency=self.index_latency.snapshot(),stages=self.index_stages.snapshot()),
+                    "packet_cache":packet_cache.snapshot(),
+                    "sqlite_cache_bytes_per_connection":self.sqlite_cache_bytes,
+                    "retention":{"ticks":self.retention_ticks,"errors":self.retention_errors},
+                    "resource_budget":self.budget.current(),
+                    "model_runtimes":self.shared_models.state() if self.shared_models else None,
+                    "retrieval":cached_telemetry,
+                    "timing":{"encode_ms":0.0,"candidates_ms":0.0,"rerank_ms":0.0,
+                              "final_ms":(time.perf_counter()-hit_start)*1000},
+                }
+                return cached_response
         if enhanced:
             meta=outer.setdefault("_meta",{})
             if not isinstance(meta,dict):
                 raise ValueError("Invalid host metadata")
-            embedding={"phase":"candidates","reranker":getattr(self.embeddings.model,"reranker_identity",None) if self.embeddings else None}
+            embedding={"phase":"candidates","reranker":reranker_id}
             start=time.perf_counter()
             if self.embeddings and len(query.encode())<=4096:
                 vector=self.embeddings.run("query",query,.15,session["scope"],diagnostics=admission["query"])
@@ -1040,26 +1441,51 @@ class MemoryHost:
                 self.retention_inactive_scopes.discard(scope)
             else:
                 self.retention_inactive_scopes.add(scope)
-        if request.get("operation")=="admin" and outer.get("action") in {"purge","lifecycle","chat-event","project-event","archive-cleanup"} and "error" not in response:
+        if "error" not in response and session:
             scope=session.get("scope")
-            affected={outer.get("arguments",{}).get("memory_id")} if outer.get("action") in {"purge","lifecycle"} else None
-            if scope and self.embeddings:
-                self.embeddings.invalidate(scope,record_ids=affected,methods={"rerank"})
-            with self.passage_lock:
-                self.passage_generation[scope]=self.passage_generation.get(scope,0)+1
-                for key in [k for k in self.passage_cache if k[0]==scope and (affected is None or k[3] in affected)]:
-                    self.passage_cache.pop(key)
-        if response.get("lane")=="write" and "error" not in response and session:
-            self.scope_polling.wake(session["scope"])
-            self.index_wake.set()
+            is_admin_mutation=(request.get("operation")=="admin" and outer.get("action") in {
+                "purge","lifecycle","chat-event","project-event","archive-cleanup","prune","import","replace-source","batch"})
+            is_call_mutation=(request.get("operation")=="call" and isinstance(args,dict) and (
+                outer.get("name") in {"memory_forget","memory_accept"} or
+                (outer.get("name")=="memory" and any(k in args for k in ("forget","accept")))))
+            if is_admin_mutation or is_call_mutation:
+                affected=({outer.get("arguments",{}).get("memory_id")}
+                          if request.get("operation")=="admin" and outer.get("action") in {"purge","lifecycle"} else None)
+                if scope and self.embeddings:
+                    self.embeddings.invalidate(scope,record_ids=affected,methods={"rerank"})
+                with self.passage_lock:
+                    self.passage_generation[scope]=self.passage_generation.get(scope,0)+1
+                    for key in [k for k in self.passage_cache if k[0]==scope and (affected is None or k[3] in affected)]:
+                        self.passage_cache.pop(key)
+            if response.get("lane")=="write":
+                if packet_cache is not None and scope:
+                    packet_cache.invalidate(scope)
+                self.scope_polling.wake(session["scope"])
+                self.index_wake.set()
         timings["final_ms"]=(time.perf_counter()-start)*1000
         if enhanced:
+            if packet_cache is not None and cache_key is not None:
+                # Only cache non-degraded results when the expected model tier ran.
+                vector_ok=(telemetry.get("vector_state")=="ready" if model_id is not None
+                           else telemetry.get("vector_state") in {"ready","unavailable"})
+                rerank_ok=(telemetry.get("reranker_state") in {"ready","no_eligible_candidates"} if reranker_id is not None
+                           else telemetry.get("reranker_state") in {None,"ready","no_eligible_candidates","unavailable_exact_only"})
+                stored=False
+                if vector_ok and rerank_ok:
+                    stored=packet_cache.put(
+                        cache_key,session,response,telemetry,
+                        expected_generation=cache_gen,
+                        db_state_before=db_state_before,
+                        verified_source_paths=telemetry.get("verified_source_paths"),
+                    )
+                telemetry["packet_cache"]="miss" if stored else "bypass"
             response["semantic_host"]={"indexing_scopes":len(self.index_sessions),"index_errors":self.index_errors,
                 "resource_limited":self.budget.current()["pressured"],
                 "foreground":self.embeddings.model.state() if self.embeddings else None,
                 "background":self.background.state() if self.background else None,
                 "embedding":dict(self.embeddings.metrics) if self.embeddings else {},
                 "index":dict(self.index_metrics,latency=self.index_latency.snapshot(),stages=self.index_stages.snapshot()),
+                "packet_cache":packet_cache.snapshot() if packet_cache is not None else {},
                 "sqlite_cache_bytes_per_connection":self.sqlite_cache_bytes,
                 "retention":{"ticks":self.retention_ticks,"errors":self.retention_errors},
                 "resource_budget":self.budget.current(),
@@ -1074,6 +1500,8 @@ class MemoryHost:
         self.indexer.join()
         self.retention_worker.join()
         self.broker.close()
+        if getattr(self,"packet_cache",None) is not None:
+            self.packet_cache.close()
         if self.embeddings:
             self.embeddings.close()
         if self.background:

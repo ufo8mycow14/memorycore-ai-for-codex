@@ -1,6 +1,6 @@
 use super::{Result, ensure};
 use std::collections::BTreeSet;
-use std::io::{Read, Write};
+use std::io::Write;
 pub const MAX_DECOMPRESSED: usize = 8 * 1024 * 1024 + 65536;
 
 pub fn compress(raw: &[u8]) -> Result<Vec<u8>> {
@@ -27,27 +27,39 @@ pub fn decompress(blob: &[u8]) -> Result<Vec<u8>> {
             Ok(blob[1..].to_vec())
         }
         b'Z' => {
-            let mut decoder = flate2::bufread::ZlibDecoder::new(&blob[1..]);
-            let mut output = Vec::new();
-            decoder
-                .by_ref()
-                .take((MAX_DECOMPRESSED + 1) as u64)
-                .read_to_end(&mut output)?;
-            ensure(
-                output.len() <= MAX_DECOMPRESSED && decoder.total_in() == (blob.len() - 1) as u64,
-                "invalid compressed boundaries",
-            )?;
-            // A truncated stream can yield bytes without an I/O error. Require
-            // an explicit end-of-stream from the low-level decoder as well.
-            let mut check = flate2::Decompress::new(true);
-            let mut verified = vec![0; output.len() + 1];
-            let status =
-                check.decompress(&blob[1..], &mut verified, flate2::FlushDecompress::Finish)?;
-            ensure(
-                status == flate2::Status::StreamEnd && check.total_in() == (blob.len() - 1) as u64,
-                "incomplete compressed stream",
-            )?;
-            Ok(output)
+            let data = &blob[1..];
+            let mut decompressor = flate2::Decompress::new(true);
+            let mut output = Vec::with_capacity(data.len().saturating_mul(2).min(64 * 1024));
+            let mut buf = [0u8; 8192];
+            loop {
+                let before_in = decompressor.total_in() as usize;
+                let before_out = decompressor.total_out();
+                let status = decompressor.decompress(
+                    &data[before_in..],
+                    &mut buf,
+                    flate2::FlushDecompress::None,
+                )?;
+                let produced = (decompressor.total_out() - before_out) as usize;
+                ensure(
+                    output.len().saturating_add(produced) <= MAX_DECOMPRESSED,
+                    "invalid compressed boundaries",
+                )?;
+                output.extend_from_slice(&buf[..produced]);
+                match status {
+                    flate2::Status::StreamEnd => {
+                        ensure(
+                            decompressor.total_in() == data.len() as u64,
+                            "invalid compressed boundaries",
+                        )?;
+                        return Ok(output);
+                    }
+                    flate2::Status::Ok | flate2::Status::BufError => {
+                        if decompressor.total_in() as usize == before_in && produced == 0 {
+                            return Err("incomplete compressed stream".into());
+                        }
+                    }
+                }
+            }
         }
         _ => Err("unknown compression marker".into()),
     }
@@ -78,23 +90,32 @@ pub fn read_varint(raw: &[u8], offset: &mut usize) -> Result<u64> {
     Err("invalid varint".into())
 }
 
-pub fn encode(fields: [&str; 5]) -> Result<Vec<u8>> {
-    let mut raw = b"BM1".to_vec();
+pub fn encode_raw(fields: [&str; 5]) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(
+        3 + fields
+            .iter()
+            .map(|f| f.trim().len() + 2)
+            .sum::<usize>(),
+    );
+    raw.extend_from_slice(b"BM1");
     for f in fields {
         let f = f.trim().as_bytes();
         varint(f.len() as u64, &mut raw);
         raw.extend_from_slice(f);
     }
-    compress(&raw)
+    raw
 }
 
-pub fn decode(blob: &[u8]) -> Result<[String; 5]> {
-    let raw = decompress(blob)?;
+pub fn encode(fields: [&str; 5]) -> Result<Vec<u8>> {
+    compress(&encode_raw(fields))
+}
+
+pub fn decode_raw(raw: &[u8]) -> Result<[String; 5]> {
     ensure(raw.starts_with(b"BM1"), "invalid wire version")?;
     let mut offset = 3;
-    let mut fields = Vec::new();
+    let mut fields = Vec::with_capacity(5);
     for _ in 0..5 {
-        let len = usize::try_from(read_varint(&raw, &mut offset)?)?;
+        let len = usize::try_from(read_varint(raw, &mut offset)?)?;
         let end = offset.checked_add(len).ok_or("invalid field length")?;
         fields
             .push(std::str::from_utf8(raw.get(offset..end).ok_or("truncated field")?)?.to_owned());
@@ -104,17 +125,19 @@ pub fn decode(blob: &[u8]) -> Result<[String; 5]> {
     fields.try_into().map_err(|_| "invalid wire fields".into())
 }
 
+pub fn decode(blob: &[u8]) -> Result<[String; 5]> {
+    decode_raw(&decompress(blob)?)
+}
+
 pub fn tokenize(value: &str) -> BTreeSet<String> {
-    let clean: String = value
-        .chars()
-        .flat_map(|c| {
-            if c.is_alphanumeric() {
-                c.to_lowercase().collect::<Vec<_>>()
-            } else {
-                vec![' ']
-            }
-        })
-        .collect();
+    let mut clean = String::with_capacity(value.len());
+    for c in value.chars() {
+        if c.is_alphanumeric() {
+            clean.extend(c.to_lowercase());
+        } else {
+            clean.push(' ');
+        }
+    }
     let mut words: BTreeSet<String> = clean
         .split_whitespace()
         .filter(|s| s.chars().count() > 1)
@@ -167,5 +190,22 @@ mod tests {
     fn bounded_decompression() {
         let blob = compress(&vec![b'a'; MAX_DECOMPRESSED + 1]).unwrap();
         assert!(decompress(&blob).is_err());
+        // Multi-chunk valid compressed payload (> 8192 byte internal buffer) round-trips cleanly.
+        let large = b"Synthetic repeating content for multi-chunk zlib verification. ".repeat(400);
+        let compressed = compress(&large).unwrap();
+        assert_eq!(compressed[0], b'Z');
+        assert_eq!(decompress(&compressed).unwrap(), large);
+        // Truncation inside payload or footer must fail cleanly.
+        assert!(decompress(&compressed[..compressed.len() - 1]).is_err());
+        assert!(decompress(&compressed[..compressed.len() / 2]).is_err());
+        // Trailing bytes after valid zlib stream must fail cleanly.
+        let mut with_trailing = compressed.clone();
+        with_trailing.push(0);
+        assert!(decompress(&with_trailing).is_err());
+        // Unicode lowercasing in tokenize matches expectations.
+        let tokens = tokenize("Deployments: Stra\u{00df}e & POLICIES!");
+        assert!(tokens.contains("deployment"));
+        assert!(tokens.contains("policy"));
+        assert!(tokens.contains("stra\u{00df}e"));
     }
 }

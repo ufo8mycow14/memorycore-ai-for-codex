@@ -120,6 +120,24 @@ fn error(r: &Request, reason: &str, unknown: bool) -> Value {
 }
 
 fn main() {
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("--help" | "-h")
+    ) && std::env::args().len() == 2
+    {
+        println!(
+            "memorycore-ai-broker {}\n\
+             Usage:\n\
+               memorycore-ai-broker --version\n\
+               memorycore-ai-broker --help\n\
+               memorycore-ai-broker --init --config <host.json>\n\
+               memorycore-ai-broker --config <host.json>\n\
+               memorycore-ai-broker --native-command --config <host.json>\n\
+               memorycore-ai-broker --backup --config <host.json> --output <snapshot.sqlite3> --backup-key-env <VAR>",
+            env!("CARGO_PKG_VERSION")
+        );
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--backup") {
         if memorycore_ai_broker::native::backup::command().is_err() {
             eprintln!(

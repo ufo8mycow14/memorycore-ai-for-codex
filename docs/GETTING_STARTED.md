@@ -52,7 +52,7 @@ cargo build --manifest-path rust-broker/Cargo.toml --locked --release --features
 
 I keep host configuration outside the repository and select absolute database/source paths, `synthetic: true`, `backend: native`, and explicit session/scope settings. An encrypted configuration names a host-managed key environment variable through `key_env`; it never contains the key itself. Disposable plaintext fixtures must explicitly choose `allow_plaintext: true` and omit `key_env`. I never point fixture commands at an existing personal vault.
 
-The executable accepts `--init --config`, `--config`, `--native-command --config` and `--backup --config`. Initialisation refuses to overwrite a database. I use `scripts/test_rust_broker.py` and `scripts/test_rust_encryption.py` as executable configuration examples, including generated synthetic keys.
+The executable accepts `--version`, `--help`, `--init --config`, `--config`, `--native-command --config` and `--backup --config`. Initialisation refuses to overwrite a database. I use `scripts/test_rust_broker.py` and `scripts/test_rust_encryption.py` as executable configuration examples, including generated synthetic keys.
 
 ## Local semantic models
 
@@ -72,5 +72,14 @@ I launch `scripts.memory_host`, `scripts.native_mcp` or `scripts.monitored_nativ
 I provide stdio MCP support for a trusted local client. I have not certified every MCP client. The adapter advertises one `memory` tool and excludes host administration from client calls.
 
 The Windows helper `scripts/setup_local_rollout.py` is an advanced, explicit installer: it creates a local environment and synthetic vault, downloads dependencies/models, and edits a Codex configuration file. I do not use it as a read-only demo or recommend running it without inspecting its arguments and changes. It does not import existing conversations or replace platform memory.
+
+I preview the proposed registration without creating files, downloading assets or starting a host, or run a read-only, payload-free diagnostic check against an existing local profile:
+
+```sh
+python -B -m scripts.setup_local_rollout --dry-run
+python -B -m scripts.setup_local_rollout --check
+```
+
+The installer preserves existing host configuration, including legacy fields. It refuses conflicting or disabled MCP registrations instead of overwriting them. An unsupported legacy host setting must be reviewed explicitly; setup does not silently remove it. Before adding a registration, setup starts the monitored adapter and verifies protocol negotiation, the memory tool catalogue and ping over stdio. This checks startup, not retrieval quality or production readiness. Existing configuration receives a backup before a new registration is added. The default newly created vault remains an explicitly plaintext synthetic fixture; encrypted operation needs the separate SQLCipher configuration described above.
 
 For full local integration tests, I set `MEMORYCORE_AI_SQLCIPHER_BINARY`, `MEMORYCORE_AI_VECTOR_BINARY` and `MEMORYCORE_AI_MODEL_CACHE` to verified local resources. Native reference tests also expect the ordinary release binary under `rust-broker/target/release`. Missing capabilities produce skips, which I report separately from passes.

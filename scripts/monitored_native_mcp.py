@@ -9,11 +9,11 @@ import json
 import statistics
 import sys
 import time
+import uuid
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from scripts.memory_host import MemoryHost, unique_object
-from scripts.native_mcp import NativeMCP, serve
+from scripts.native_mcp import NativeMCP, serve, unique_object
 
 
 def _percentile(values, fraction):
@@ -83,6 +83,7 @@ class MetricsLog:
             compact_included = max(0, len(packet_lines) - 2)
         host = response.get("semantic_host", {}) if isinstance(response, dict) else {}
         retrieval = host.get("retrieval", {}) if isinstance(host, dict) else {}
+        packet_cache = host.get("packet_cache", {}) if isinstance(host, dict) else {}
         timing = host.get("timing", {}) if isinstance(host, dict) else {}
         budget = host.get("resource_budget", {}) if isinstance(host, dict) else {}
         index = host.get("index", {}) if isinstance(host, dict) else {}
@@ -91,14 +92,14 @@ class MetricsLog:
         if not memory_args and isinstance(arguments, dict) and arguments.get("name") == "memory":
             memory_args = arguments.get("arguments", {})
         requested = sorted(key for key in memory_args if key in {
-            "recall", "graph", "propose", "accept", "reject", "forget", "freshness", "relations",
-            "review-forget",
+            "recall", "graph", "propose", "review", "accept", "reject", "forget", "freshness",
+            "relations", "review_forget", "code_context",
         })
         row = {
             "operation": operation,
             "memory_arguments": requested,
             "latency_ms": elapsed,
-            "error": error or response.get("error") or (result.get("error") if isinstance(result, dict) else None),
+            "error": error or (response.get("error") if isinstance(response, dict) else None) or (result.get("error") if isinstance(result, dict) else None),
             "outcome_unknown": response.get("outcome_unknown") if isinstance(response, dict) else None,
             "tool_text_tokens": self.count(text) if text and self.count else None,
             "response_tokens": self.count_tokens(response) if isinstance(response, dict) else None,
@@ -115,7 +116,10 @@ class MetricsLog:
                 "reranker_scored": retrieval.get("reranker_scored"),
                 "reranker_candidates": retrieval.get("reranker_candidates"),
                 "admission": retrieval.get("admission"),
+                "packet_cache": retrieval.get("packet_cache"),
             },
+            "packet_cache": {key: packet_cache.get(key) for key in (
+                "hits", "misses", "stores", "evictions", "invalidations", "stale_rejections", "entries", "scopes")},
             "timing_ms": {key: timing.get(key) for key in ("encode_ms", "candidates_ms", "rerank_ms", "final_ms")},
             "resource": {
                 "limited": host.get("resource_limited") if isinstance(host, dict) else None,
@@ -145,16 +149,18 @@ class MonitoredNativeMCP(NativeMCP):
         started = self.metrics.start()
         response = None
         error = None
+        request_id = uuid.uuid4().hex
         try:
             response = self.host.exchange({
                 "session": self.session,
-                "id": __import__("uuid").uuid4().hex,
+                "id": request_id,
                 "operation": operation,
                 "arguments": arguments,
             })
-            if (response.get("session") != self.session or "error" in response
+            if (not isinstance(response, dict) or response.get("session") != self.session
+                    or response.get("id") != request_id or "error" in response
                     or not isinstance(response.get("result"), dict)):
-                error = response.get("error") or "native_response_rejected"
+                error = (response.get("error") if isinstance(response, dict) else None) or "native_response_rejected"
                 raise ValueError("Native response rejected")
             return response["result"]
         except Exception:
@@ -179,11 +185,21 @@ def summarise(path):
     reranker_states = Counter()
     arguments = Counter()
     resources = Counter()
+    packet_cache_states = Counter()
+    packet_cache_latest = {}
     rows = 0
+    malformed_lines = 0
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
-        row = json.loads(line)
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            malformed_lines += 1
+            continue
+        if not isinstance(row, dict):
+            malformed_lines += 1
+            continue
         rows += 1
         if isinstance(row.get("latency_ms"), (int, float)):
             latencies.append(row["latency_ms"])
@@ -205,6 +221,11 @@ def summarise(path):
             vector_states[retrieval["vector_state"]] += 1
         if retrieval.get("reranker_state"):
             reranker_states[retrieval["reranker_state"]] += 1
+        if retrieval.get("packet_cache"):
+            packet_cache_states[retrieval["packet_cache"]] += 1
+        if isinstance(row.get("packet_cache"), dict) and any(
+                isinstance(value, int) for value in row["packet_cache"].values()):
+            packet_cache_latest = row["packet_cache"]
         for arg in row.get("memory_arguments", []):
             arguments[arg] += 1
         resource = row.get("resource", {})
@@ -219,9 +240,14 @@ def summarise(path):
             "p99": _percentile(values, .99),
             "max": max(values) if values else None,
         }
+    hits = packet_cache_latest.get("hits") if isinstance(packet_cache_latest.get("hits"), int) else None
+    misses = packet_cache_latest.get("misses") if isinstance(packet_cache_latest.get("misses"), int) else None
+    total_cacheable = hits + misses if hits is not None and misses is not None else None
+    hit_rate = round((hits / total_cacheable) * 100, 2) if total_cacheable else None
     return {
         "schema": "memorycore-ai-monitor-summary/v1",
         "rows": rows,
+        "malformed_lines": malformed_lines,
         "latency_ms": stats(latencies),
         "tool_text_tokens": stats(tool_tokens),
         "response_tokens": stats(response_tokens),
@@ -232,6 +258,15 @@ def summarise(path):
         "packet_modes": dict(modes),
         "vector_states": dict(vector_states),
         "reranker_states": dict(reranker_states),
+        "packet_cache_states": dict(packet_cache_states),
+        "packet_cache_latest": packet_cache_latest,
+        "packet_cache_effect": {
+            "cacheable_recalls": total_cacheable,
+            "hits": hits,
+            "misses": misses,
+            "hit_rate_percent": hit_rate,
+            "estimated_full_retrievals_avoided": hits,
+        },
         "resource_pressure_events": dict(resources),
     }
 
@@ -249,7 +284,10 @@ def main():
     summary_parser.add_argument("--metrics", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "summary":
-        print(json.dumps(summarise(args.metrics), indent=2, sort_keys=True))
+        try:
+            print(json.dumps(summarise(args.metrics), indent=2, sort_keys=True))
+        except OSError as exc:
+            raise SystemExit(f"Unable to read metrics file {args.metrics}: {exc}") from None
         return
     if args.command != "serve":
         parser.error("select serve or summary")
@@ -257,6 +295,7 @@ def main():
     if (configuration.get("synthetic") is not True or configuration.get("backend") != "native"
             or args.session not in {s["id"] for s in configuration.get("sessions", [])}):
         raise ValueError("Explicit synthetic native session required")
+    from scripts.memory_host import MemoryHost
     host = MemoryHost(args.binary, args.config, args.cache)
     try:
         serve(MonitoredNativeMCP(host, args.session, MetricsLog(args.metrics)), sys.stdin.buffer, sys.stdout)

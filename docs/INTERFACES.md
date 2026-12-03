@@ -10,6 +10,8 @@ I expose several interfaces for different purposes. I keep the raw broker protoc
 | Semantic host | Add automatic local embeddings/reranking to broker calls | [memory_host.py](../scripts/memory_host.py) |
 | Native MCP adapter | Fixed-session JSON-RPC/MCP tool access over stdio | [native_mcp.py](../scripts/native_mcp.py) |
 | Monitored MCP adapter | The same client-facing boundary with payload-free operational metrics | [monitored_native_mcp.py](../scripts/monitored_native_mcp.py) |
+| Local rollout helper | Explicit synthetic profile setup, `--dry-run` preview and read-only `--check` diagnostics | [setup_local_rollout.py](../scripts/setup_local_rollout.py) |
+| Windows tray companion | Payload-free Windows status, metrics, preferences and cache visibility | [start_windows_tray.py](../scripts/start_windows_tray.py), [windows_tray.py](../scripts/windows_tray.py) |
 | Routing workbench | Cost forecasts, checkpoints and local handoff preparation | [routing_cli.py](../scripts/routing_cli.py) |
 
 ## Host configuration and authority

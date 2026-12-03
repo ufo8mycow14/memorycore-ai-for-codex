@@ -819,8 +819,16 @@ pub fn compact(k: &Knowledge, query: &str, embedding: &Value) -> Result<Value> {
                 .query_row("SELECT vault_id FROM vault_state", [], |r| r.get(0))?;
         let mut items = Vec::new();
         let mut documents = Vec::new();
+        let mut verified_source_paths = BTreeSet::new();
         for item in result["memories"].as_array().unwrap() {
             let (row, p) = k.db.memory(&k.session.scope, field(item, "id")?, true)?;
+            if let Some(sources) = item["freshness"]["sources"].as_array() {
+                for source in sources {
+                    if let Some(path) = source["path"].as_str() {
+                        verified_source_paths.insert(path.to_owned());
+                    }
+                }
+            }
             items.push(
                 json!({"id":item["id"],"checksum":hex::encode(row.bytes("record_checksum")?),"similarity":item["similarity"]}),
             );
@@ -834,6 +842,7 @@ pub fn compact(k: &Knowledge, query: &str, embedding: &Value) -> Result<Value> {
         }
         let context = json!({"vault":vault,"scope":k.session.scope,"query":hex::encode(sha(query.as_bytes())),"model":model,"reranker":embedding["reranker"],"items":items});
         let binding = hex::encode(sha(canonical(&context, false)?.as_bytes()));
+        result["verified_source_paths"] = json!(verified_source_paths);
         result.as_object_mut().unwrap().remove("memories");
         return Ok(
             json!({"context":context,"binding":binding,"documents":documents,"telemetry":result}),
@@ -901,6 +910,13 @@ fn select(k: &Knowledge, query: &str, selection: &Value) -> Result<Value> {
     let mut ranked = Vec::new();
     let mut excluded = 0;
     let mut seen = std::collections::BTreeSet::new();
+    let candidate_ids: Vec<String> = items
+        .iter()
+        .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    let sources = k.source_items(&candidate_ids)?;
+    let source_reader = super::knowledge::SourceReader::new(k.session);
+    let mut source_cache = BTreeMap::new();
     for (i, item) in items.iter().enumerate() {
         keys(item, &["id", "checksum", "similarity"], &[])?;
         let id = field(item, "id")?;
@@ -930,7 +946,7 @@ fn select(k: &Knowledge, query: &str, selection: &Value) -> Result<Value> {
         if !super::answerability::supports_requested_field(query, &format!("{}\n{}", p[0], p[1])) {
             continue;
         }
-        let freshness = k.freshness(id)?;
+        let freshness = k.freshness_with(id, &sources, &source_reader, &mut source_cache)?;
         if freshness["state"] != "fresh" {
             excluded += 1;
             continue;
@@ -1719,6 +1735,14 @@ fn recall(k: &Knowledge, a: &Value, shortlist: bool) -> Result<Value> {
         8
     };
     let mut candidates_capped = false;
+    let mut fallback_reader: Option<Result<super::knowledge::SourceReader<'_>>> = None;
+    let mut fallback_sources: Option<Vec<Value>> = None;
+    let mut fallback_cache = BTreeMap::new();
+    let uncached_ids: Vec<String> = ranked
+        .iter()
+        .filter(|(id, _)| !preview_freshness.contains_key(id))
+        .map(|(id, _)| id.clone())
+        .collect();
     for (id, score) in ranked {
         let Ok((row, p)) = k.db.memory(&k.session.scope, &id, true) else {
             excluded += 1;
@@ -1740,7 +1764,19 @@ fn recall(k: &Knowledge, a: &Value, shortlist: bool) -> Result<Value> {
                 preview_freshness_reused += 1;
                 freshness
             }
-            None => k.freshness(&id)?,
+            None => {
+                let reader =
+                    fallback_reader.get_or_insert_with(|| super::knowledge::SourceReader::new(k.session));
+                if fallback_sources.is_none() {
+                    fallback_sources = Some(k.source_items(&uncached_ids)?);
+                }
+                k.freshness_with(
+                    &id,
+                    fallback_sources.as_deref().unwrap_or(&[]),
+                    reader,
+                    &mut fallback_cache,
+                )?
+            }
         };
         if freshness["state"] != "fresh" {
             excluded += 1;

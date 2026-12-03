@@ -10,7 +10,10 @@ from scripts import test_rust_encryption as encryption_tests
 from scripts.vector_transport import pack_vector
 
 
-@unittest.skipUnless(os.environ.get("MEMORYCORE_AI_VECTOR_BINARY"), "set feature-enabled vector binary")
+@unittest.skipUnless(
+    os.environ.get("MEMORYCORE_AI_VECTOR_BINARY") and encryption_tests.BINARY.is_file(),
+    "set MEMORYCORE_AI_VECTOR_BINARY and MEMORYCORE_AI_SQLCIPHER_BINARY to the SQLCipher/vector build",
+)
 class VectorRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.fixture=encryption_tests.EncryptedNativeTests()
