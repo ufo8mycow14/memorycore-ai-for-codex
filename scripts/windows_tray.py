@@ -8,10 +8,12 @@ import argparse
 import ctypes
 from ctypes import wintypes
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -104,13 +106,34 @@ def validate_preferences(preferences):
         raise ValueError("Read-only mode must be boolean")
 
 
+def _write_json_atomic(path, payload):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, indent=2, sort_keys=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return path
+
+
 def load_preferences(path):
     if path is None:
         return dict(DEFAULT_PREFERENCES)
     path = Path(path)
     if not path.exists():
         return dict(DEFAULT_PREFERENCES)
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Malformed tray preferences file {path}: {exc}") from None
     if not isinstance(data, dict):
         raise ValueError("Unsupported tray preferences file")
     preferences = dict(DEFAULT_PREFERENCES)
@@ -122,9 +145,7 @@ def load_preferences(path):
 def save_preferences(path, preferences):
     path = Path(path)
     validate_preferences(preferences)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(preferences, indent=2, sort_keys=True), encoding="utf-8")
-    return path
+    return _write_json_atomic(path, preferences)
 
 
 def update_preferences(path, **changes):
@@ -166,7 +187,16 @@ class MemoryCoreProcess:
         if self.pid is None:
             return False
         if os.name != "nt":
-            return False
+            try:
+                os.kill(int(self.pid), 0)
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                return True
+            except OSError:
+                return False
+            return True
+        _configure_win32_apis()
         handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(self.pid))
         if not handle:
             return False
@@ -230,7 +260,10 @@ def usage_summary(path):
     path = Path(path)
     if not path.exists():
         return {"configured": True, "path": str(path), "exists": False}
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Malformed usage report {path}: {exc}") from None
     if not isinstance(data, dict):
         raise ValueError("Unsupported usage report")
     baseline = data.get("baseline", {}).get("observed_tokens")
@@ -283,13 +316,15 @@ def provider_prompt_cache_summary(codex_latest, repaired_tokens=None):
     uncached = source.get("uncached_input_tokens")
     if uncached is None and isinstance(input_tokens, int) and isinstance(cached, int):
         uncached = input_tokens - cached
+    cached_pct = source.get("cached_input_percent")
+    uncached_pct = source.get("uncached_input_percent")
     return {
         "input_tokens": input_tokens,
         "cached_input_tokens": cached,
         "cache_write_input_tokens": source.get("cache_write_input_tokens"),
         "uncached_input_tokens": uncached,
-        "cached_input_percent": source.get("cached_input_percent") or percent(cached, input_tokens),
-        "uncached_input_percent": source.get("uncached_input_percent") or percent(uncached, input_tokens),
+        "cached_input_percent": cached_pct if cached_pct is not None else percent(cached, input_tokens),
+        "uncached_input_percent": uncached_pct if uncached_pct is not None else percent(uncached, input_tokens),
         "output_tokens": source.get("output_tokens"),
         "reasoning_output_tokens": source.get("reasoning_output_tokens"),
         "total_tokens": source.get("total_tokens"),
@@ -407,10 +442,7 @@ def tooltip(snapshot):
 def write_status_file(path, snapshot):
     if path is None:
         return None
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(snapshot, indent=2, sort_keys=True), encoding="utf-8")
-    return path
+    return _write_json_atomic(path, snapshot)
 
 
 def open_path(path):
@@ -420,6 +452,81 @@ def open_path(path):
         os.startfile(path)
         return
     raise RuntimeError("Opening files from the tray is only supported on Windows")
+
+
+_WIN32_APIS_CONFIGURED = False
+
+
+def _configure_win32_apis():
+    global _WIN32_APIS_CONFIGURED
+    if os.name != "nt" or _WIN32_APIS_CONFIGURED:
+        return
+    kernel32 = ctypes.windll.kernel32
+    user32 = ctypes.windll.user32
+    shell32 = ctypes.windll.shell32
+
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetModuleHandleW.restype = HINSTANCE
+
+    user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASS)]
+    user32.RegisterClassW.restype = wintypes.ATOM
+    user32.UnregisterClassW.argtypes = [wintypes.LPCWSTR, HINSTANCE]
+    user32.UnregisterClassW.restype = wintypes.BOOL
+    user32.CreateWindowExW.argtypes = [
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HWND, wintypes.HMENU, HINSTANCE, wintypes.LPVOID,
+    ]
+    user32.CreateWindowExW.restype = wintypes.HWND
+    user32.DestroyWindow.argtypes = [wintypes.HWND]
+    user32.DestroyWindow.restype = wintypes.BOOL
+    user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, WPARAM, LPARAM]
+    user32.DefWindowProcW.restype = LRESULT
+    user32.LoadImageW.argtypes = [
+        HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT,
+    ]
+    user32.LoadImageW.restype = wintypes.HANDLE
+    user32.LoadIconW.argtypes = [HINSTANCE, ctypes.c_void_p]
+    user32.LoadIconW.restype = HICON
+    user32.DestroyIcon.argtypes = [HICON]
+    user32.DestroyIcon.restype = wintypes.BOOL
+    user32.SetTimer.argtypes = [wintypes.HWND, ctypes.c_size_t, wintypes.UINT, ctypes.c_void_p]
+    user32.SetTimer.restype = ctypes.c_size_t
+    user32.KillTimer.argtypes = [wintypes.HWND, ctypes.c_size_t]
+    user32.KillTimer.restype = wintypes.BOOL
+    user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+    user32.GetMessageW.restype = wintypes.BOOL
+    user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.TranslateMessage.restype = wintypes.BOOL
+    user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.DispatchMessageW.restype = LRESULT
+    user32.PostQuitMessage.argtypes = [ctypes.c_int]
+    user32.PostQuitMessage.restype = None
+    user32.CreatePopupMenu.argtypes = []
+    user32.CreatePopupMenu.restype = wintypes.HMENU
+    user32.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_size_t, wintypes.LPCWSTR]
+    user32.AppendMenuW.restype = wintypes.BOOL
+    user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    user32.GetCursorPos.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.TrackPopupMenu.argtypes = [
+        wintypes.HMENU, wintypes.UINT, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, wintypes.HWND, ctypes.c_void_p,
+    ]
+    user32.TrackPopupMenu.restype = wintypes.BOOL
+    user32.DestroyMenu.argtypes = [wintypes.HMENU]
+    user32.DestroyMenu.restype = wintypes.BOOL
+
+    shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATA)]
+    shell32.Shell_NotifyIconW.restype = wintypes.BOOL
+    _WIN32_APIS_CONFIGURED = True
 
 
 if os.name == "nt":
@@ -489,36 +596,34 @@ class TrayApp:
         self.class_name = "MemoryCoreAITrayWindow"
         self.hwnd = None
         self.menu = None
+        self._hinst = None
+        self._class_registered = False
+        self._hicon = None
+        self._owns_icon = False
+        self._icon_added = False
         self._proc = WNDPROCTYPE(self._wndproc)
 
     def run(self):
+        _configure_win32_apis()
         self.process.start()
-        self._create_window()
-        self._add_icon()
-        ctypes.windll.user32.SetTimer(self.hwnd, 1, 3000, None)
-        msg = wintypes.MSG()
-        while ctypes.windll.user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
-            ctypes.windll.user32.TranslateMessage(ctypes.byref(msg))
-            ctypes.windll.user32.DispatchMessageW(ctypes.byref(msg))
-        self._remove_icon()
-        self.process.stop()
+        try:
+            self._create_window()
+            self._load_icon()
+            self._add_icon()
+            ctypes.windll.user32.SetTimer(self.hwnd, 1, 3000, None)
+            msg = wintypes.MSG()
+            while ctypes.windll.user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                ctypes.windll.user32.TranslateMessage(ctypes.byref(msg))
+                ctypes.windll.user32.DispatchMessageW(ctypes.byref(msg))
+        finally:
+            self._cleanup()
+            self.process.stop()
 
-    def _create_window(self):
-        hinst = ctypes.windll.kernel32.GetModuleHandleW(None)
-        cls = WNDCLASS()
-        cls.lpfnWndProc = self._proc
-        cls.hInstance = hinst
-        cls.lpszClassName = self.class_name
-        if not ctypes.windll.user32.RegisterClassW(ctypes.byref(cls)):
-            raise ctypes.WinError()
-        self.hwnd = ctypes.windll.user32.CreateWindowExW(
-            0, self.class_name, APP_NAME, 0, 0, 0, 0, 0, None, None, hinst, None
-        )
-        if not self.hwnd:
-            raise ctypes.WinError()
-
-    def _notify_data(self, tip):
+    def _load_icon(self):
+        if self._hicon:
+            return self._hicon
         icon = None
+        owns = False
         if self.icon and self.icon.exists():
             icon = ctypes.windll.user32.LoadImageW(
                 None,
@@ -528,15 +633,56 @@ class TrayApp:
                 0,
                 LR_LOADFROMFILE,
             )
+            owns = bool(icon)
         if not icon:
             icon = ctypes.windll.user32.LoadIconW(None, ctypes.c_void_p(IDI_APPLICATION))
+            owns = False
+        self._hicon = icon
+        self._owns_icon = owns
+        return self._hicon
+
+    def _destroy_icon(self):
+        if self._hicon and self._owns_icon:
+            ctypes.windll.user32.DestroyIcon(self._hicon)
+        self._hicon = None
+        self._owns_icon = False
+
+    def _cleanup(self):
+        if self.hwnd:
+            ctypes.windll.user32.KillTimer(self.hwnd, 1)
+        self._remove_icon()
+        self._destroy_icon()
+        if self.hwnd:
+            ctypes.windll.user32.DestroyWindow(self.hwnd)
+            self.hwnd = None
+        if self._class_registered and self._hinst is not None:
+            ctypes.windll.user32.UnregisterClassW(self.class_name, self._hinst)
+            self._class_registered = False
+
+    def _create_window(self):
+        hinst = ctypes.windll.kernel32.GetModuleHandleW(None)
+        self._hinst = hinst
+        cls = WNDCLASS()
+        cls.lpfnWndProc = self._proc
+        cls.hInstance = hinst
+        cls.lpszClassName = self.class_name
+        if not ctypes.windll.user32.RegisterClassW(ctypes.byref(cls)):
+            raise ctypes.WinError()
+        self._class_registered = True
+        self.hwnd = ctypes.windll.user32.CreateWindowExW(
+            0, self.class_name, APP_NAME, 0, 0, 0, 0, 0, None, None, hinst, None
+        )
+        if not self.hwnd:
+            raise ctypes.WinError()
+
+    def _notify_data(self, tip):
         data = NOTIFYICONDATA()
         data.cbSize = ctypes.sizeof(NOTIFYICONDATA)
         data.hWnd = self.hwnd
         data.uID = 1
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
         data.uCallbackMessage = WM_TRAYICON
-        data.hIcon = icon
+        data.hIcon = self._load_icon()
         data.szTip = tip[:127]
         return data
 
@@ -554,25 +700,38 @@ class TrayApp:
         )
         if not ctypes.windll.shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(data)):
             raise ctypes.WinError()
+        self._icon_added = True
 
     def _update_icon(self):
-        snapshot = status_snapshot(
-            self.process,
-            self.metrics,
-            database=self.database,
-            preferences=self.preferences,
-            usage_report=self.usage_report,
-        )
-        write_status_file(self.status_file, snapshot)
+        try:
+            snapshot = status_snapshot(
+                self.process,
+                self.metrics,
+                database=self.database,
+                preferences=self.preferences,
+                usage_report=self.usage_report,
+            )
+            write_status_file(self.status_file, snapshot)
+        except (OSError, ValueError):
+            running = self.process.running()
+            snapshot = {
+                "running": running,
+                "pid": self.process.pid,
+                "uptime": duration(int(now() - self.process.started_at) if running and self.process.started_at else 0),
+            }
         data = self._notify_data(tooltip(snapshot))
         ctypes.windll.shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(data))
         if not snapshot["running"] and not self.keep_after_exit:
             ctypes.windll.user32.PostQuitMessage(0)
 
     def _remove_icon(self):
-        if self.hwnd:
-            data = self._notify_data("")
+        if self.hwnd and self._icon_added:
+            data = NOTIFYICONDATA()
+            data.cbSize = ctypes.sizeof(NOTIFYICONDATA)
+            data.hWnd = self.hwnd
+            data.uID = 1
             ctypes.windll.shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(data))
+            self._icon_added = False
 
     def _show_menu(self):
         self.menu = ctypes.windll.user32.CreatePopupMenu()
@@ -599,8 +758,7 @@ class TrayApp:
         if self.metrics is None:
             return
         snapshot = metrics_summary(self.metrics)
-        target = self.metrics.with_suffix(".summary.json")
-        target.write_text(json.dumps(snapshot, indent=2, sort_keys=True), encoding="utf-8")
+        target = _write_json_atomic(self.metrics.with_suffix(".summary.json"), snapshot)
         open_path(target)
 
     def _write_status_snapshot(self):
@@ -681,58 +839,70 @@ def parse_args(argv):
         parser.error("--pid cannot be combined with a launch command")
     if not args.pid and not command:
         parser.error("provide --pid or a launch command after --")
+    if any(value is not None for value in (args.set_min_idle_hours, args.set_auto_archive_hours, args.set_auto_delete_days)):
+        if not args.preferences:
+            parser.error("--set-* preference flags require --preferences")
+        for flag, value in (("--set-min-idle-hours", args.set_min_idle_hours),
+                            ("--set-auto-archive-hours", args.set_auto_archive_hours)):
+            if value is not None and not math.isfinite(value):
+                parser.error(f"{flag} must be a finite number")
     args.command = command
     return args
 
 
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    if args.preferences and any(
-        value is not None
-        for value in (args.set_min_idle_hours, args.set_auto_archive_hours, args.set_auto_delete_days)
-    ):
-        update_preferences(
-            args.preferences,
-            min_idle_seconds=(
-                int(args.set_min_idle_hours * 3600) if args.set_min_idle_hours is not None else None
-            ),
-            auto_archive_after_seconds=(
-                int(args.set_auto_archive_hours * 3600)
-                if args.set_auto_archive_hours is not None
-                else None
-            ),
-            auto_delete_after_days=args.set_auto_delete_days,
-        )
-    process = MemoryCoreProcess(command=args.command or None, pid=args.pid, cwd=args.cwd)
-    if args.status_json:
-        if process.command:
-            process.start()
-        else:
-            process.started_at = now()
-        snapshot = status_snapshot(
+    try:
+        if args.preferences and any(
+            value is not None
+            for value in (args.set_min_idle_hours, args.set_auto_archive_hours, args.set_auto_delete_days)
+        ):
+            update_preferences(
+                args.preferences,
+                min_idle_seconds=(
+                    round(args.set_min_idle_hours * 3600) if args.set_min_idle_hours is not None else None
+                ),
+                auto_archive_after_seconds=(
+                    round(args.set_auto_archive_hours * 3600)
+                    if args.set_auto_archive_hours is not None
+                    else None
+                ),
+                auto_delete_after_days=args.set_auto_delete_days,
+            )
+        process = MemoryCoreProcess(command=args.command or None, pid=args.pid, cwd=args.cwd)
+        if args.status_json:
+            if process.command:
+                process.start()
+            else:
+                process.started_at = now()
+            try:
+                snapshot = status_snapshot(
+                    process,
+                    args.metrics,
+                    database=args.database,
+                    preferences=args.preferences,
+                    usage_report=args.usage_report,
+                )
+                write_status_file(args.status_file, snapshot)
+                print(json.dumps(snapshot, sort_keys=True))
+            finally:
+                process.stop()
+            return
+        app = TrayApp(
             process,
-            args.metrics,
+            metrics=args.metrics,
+            status_file=args.status_file,
+            project_dir=args.cwd,
+            keep_after_exit=args.keep_after_exit,
             database=args.database,
             preferences=args.preferences,
             usage_report=args.usage_report,
+            icon=args.icon,
+            vault_dir=args.vault_dir,
         )
-        write_status_file(args.status_file, snapshot)
-        print(json.dumps(snapshot, sort_keys=True))
-        process.stop()
-        return
-    app = TrayApp(
-        process,
-        metrics=args.metrics,
-        status_file=args.status_file,
-        project_dir=args.cwd,
-        keep_after_exit=args.keep_after_exit,
-        database=args.database,
-        preferences=args.preferences,
-        usage_report=args.usage_report,
-        icon=args.icon,
-        vault_dir=args.vault_dir,
-    )
-    app.run()
+        app.run()
+    except (ValueError, OSError) as exc:
+        raise SystemExit(str(exc)) from None
 
 
 if __name__ == "__main__":

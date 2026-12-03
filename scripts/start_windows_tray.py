@@ -15,7 +15,12 @@ BROKER = ROOT / "rust-broker" / "target" / "release" / "memorycore-ai-broker.exe
 
 def host_database(host_config):
     if host_config.exists():
-        data = json.loads(host_config.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(host_config.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Unable to read host configuration {host_config}: {exc}") from None
+        if not isinstance(data, dict):
+            raise ValueError(f"Unsupported host configuration {host_config}: expected a JSON object")
         database = data.get("database")
         if database:
             return Path(database)
@@ -105,7 +110,10 @@ def parse_args(argv):
 
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    generated = tray_argv(args)
+    try:
+        generated = tray_argv(args)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     if args.print_command:
         print(json.dumps(generated, indent=2))
         return

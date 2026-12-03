@@ -94,6 +94,39 @@ class SetupTests(unittest.TestCase):
             Path(os.environ.get("MEMORYCORE_AI_MODEL_CACHE", str(self.root / "cache"))), self.root / "metrics.jsonl")
         self.assertEqual(result, {"initialize": True, "memory_tool": True, "ping": True})
 
+    def test_diagnose_profile_is_read_only_and_reports_issues_and_healthy_state(self):
+        missing = setup.diagnose_profile(self.root / "absent", self.config, "fixture", binary=self.root / "missing-broker")
+        self.assertFalse(missing["ok"])
+        self.assertTrue(missing["read_only"])
+        self.assertFalse((self.root / "absent").exists())
+        self.assertTrue(any("host.json" in issue for issue in missing["issues"]))
+
+        if not setup.BINARY.exists():
+            return
+        home = self.root / "healthy"
+        sources = home / "sources"
+        vault = home / "vault"
+        sources.mkdir(parents=True)
+        vault.mkdir(parents=True)
+        host = home / "host.json"
+        db = vault / "memorycore-ai.sqlite3"
+        host.write_text(json.dumps({
+            "synthetic": True,
+            "backend": "native",
+            "allow_plaintext": True,
+            "read_workers": 2,
+            "database": str(db),
+            "sessions": [{"id": "memorycore-ai-local", "scope": "synthetic:check", "source_root": str(sources), "allow_admin": True}],
+        }), encoding="utf-8")
+        setup.run([str(setup.BINARY), "--init", "--config", str(host)])
+        venv_python = home / "venv" / "Scripts" / "python.exe"
+        setup.append_mcp_config(self.config, "fixture", venv_python, host, home / "model-cache", home / "logs" / "metrics.jsonl")
+        report = setup.diagnose_profile(home, self.config, "fixture")
+        self.assertTrue(report["ok"], report)
+        self.assertTrue(report["database"]["exists"])
+        self.assertTrue(report["mcp_registration"]["registered"])
+        self.assertTrue(report["mcp_registration"]["matches_profile"])
+
 
 if __name__ == "__main__":
     unittest.main()

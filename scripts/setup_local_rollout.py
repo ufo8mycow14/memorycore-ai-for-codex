@@ -92,6 +92,133 @@ def verify_mcp(python, host_config, cache, metrics):
     return {"initialize": True, "memory_tool": True, "ping": True}
 
 
+def diagnose_profile(home, codex_config, server_name, *, binary=None):
+    """Read-only, payload-free health check for an installed synthetic local profile."""
+    home = Path(home).resolve()
+    codex_config = Path(codex_config).resolve()
+    broker = Path(binary) if binary is not None else BINARY
+    host_config = home / "host.json"
+    cache = home / "model-cache"
+    logs = home / "logs"
+    metrics = logs / "metrics.jsonl"
+    venv_python = home / "venv" / "Scripts" / "python.exe"
+    issues = []
+
+    broker_info = {"path": str(broker), "exists": broker.is_file(), "version": None}
+    if broker.is_file():
+        probe = subprocess.run([str(broker), "--version"], text=True, capture_output=True, timeout=15)
+        if probe.returncode == 0:
+            try:
+                broker_info["version"] = json.loads(probe.stdout)
+            except json.JSONDecodeError:
+                issues.append("Broker --version returned malformed JSON.")
+        else:
+            issues.append("Broker binary failed --version check.")
+    else:
+        issues.append("Broker binary is missing; run cargo build --locked --release in rust-broker/.")
+
+    host_info = {"path": str(host_config), "exists": host_config.is_file(), "valid": False}
+    database_path = home / "vault" / "memorycore-ai.sqlite3"
+    if host_config.is_file():
+        try:
+            config = json.loads(host_config.read_text(encoding="utf-8"))
+            if not isinstance(config, dict):
+                raise ValueError("expected JSON object")
+            synthetic_ok = config.get("synthetic") is True
+            native_ok = config.get("backend") == "native"
+            sessions = config.get("sessions", [])
+            database_path = Path(config.get("database") or database_path)
+            host_info.update({
+                "valid": synthetic_ok and native_ok and isinstance(sessions, list) and bool(sessions),
+                "synthetic": synthetic_ok,
+                "backend": config.get("backend"),
+                "session_count": len(sessions) if isinstance(sessions, list) else 0,
+                "encrypted": bool(config.get("key_env")),
+            })
+            if not host_info["valid"]:
+                issues.append("host.json must specify synthetic=true, backend='native' and at least one session.")
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            host_info["error"] = str(exc)
+            issues.append(f"host.json is unreadable or malformed: {exc}")
+    else:
+        issues.append("host.json is missing; run setup_local_rollout to initialise a synthetic profile.")
+
+    db_info = {
+        "path": str(database_path),
+        "exists": database_path.is_file(),
+        "bytes": database_path.stat().st_size if database_path.is_file() else 0,
+    }
+    if not db_info["exists"]:
+        issues.append("Vault database does not exist; initialise it with the broker --init command.")
+
+    cache_info = {"path": str(cache), "exists": cache.is_dir(), "models": {}}
+    if cache.is_dir():
+        try:
+            from scripts import model_assets
+            for model_name in ("memorycore-ai/bge-small-en-v1.5-int8", "memorycore-ai/minilm-l6-range7"):
+                try:
+                    model_assets.reviewed_model(cache, model_name, download=False)
+                    cache_info["models"][model_name] = "verified"
+                except FileNotFoundError:
+                    cache_info["models"][model_name] = "missing"
+                except ValueError:
+                    cache_info["models"][model_name] = "integrity_failed"
+                    issues.append(f"Model cache integrity failed for {model_name}.")
+        except Exception:
+            cache_info["models"] = {"status": "check_unavailable"}
+
+    metrics_info = {"path": str(metrics), "exists": metrics.is_file()}
+    if metrics.is_file():
+        try:
+            from scripts.monitored_native_mcp import summarise
+            summary = summarise(metrics)
+            metrics_info.update({
+                "rows": summary["rows"],
+                "malformed_lines": summary["malformed_lines"],
+                "errors": summary["errors"],
+                "packet_cache_effect": summary["packet_cache_effect"],
+            })
+        except OSError as exc:
+            metrics_info["error"] = str(exc)
+
+    mcp_info = {"config_path": str(codex_config), "server_name": server_name, "registered": False}
+    if codex_config.is_file():
+        try:
+            servers = tomllib.loads(codex_config.read_text(encoding="utf-8")).get("mcp_servers", {})
+            if server_name in servers:
+                registered_entry = servers[server_name]
+                mcp_info["registered"] = True
+                mcp_info["enabled"] = registered_entry.get("enabled", True) is not False
+                expected = mcp_entry(venv_python, host_config, cache, metrics)
+                mcp_info["matches_profile"] = all(registered_entry.get(k) == v for k, v in expected.items())
+                if not mcp_info["enabled"]:
+                    issues.append(f"MCP server '{server_name}' is disabled in {codex_config}.")
+                elif not mcp_info["matches_profile"]:
+                    issues.append(f"MCP server '{server_name}' in {codex_config} differs from this profile.")
+            else:
+                issues.append(f"MCP server '{server_name}' is not registered in {codex_config}.")
+        except (OSError, ValueError) as exc:
+            mcp_info["error"] = str(exc)
+            issues.append(f"Unable to parse Codex config {codex_config}: {exc}")
+    else:
+        issues.append(f"Codex config {codex_config} does not exist.")
+
+    return {
+        "schema": "memorycore-ai-profile-check/v1",
+        "ok": not issues,
+        "read_only": True,
+        "home": str(home),
+        "venv_python_exists": venv_python.is_file(),
+        "broker": broker_info,
+        "host_config": host_info,
+        "database": db_info,
+        "model_cache": cache_info,
+        "metrics": metrics_info,
+        "mcp_registration": mcp_info,
+        "issues": issues,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--home", type=Path, default=DEFAULT_HOME)
@@ -100,7 +227,14 @@ def main():
     parser.add_argument("--skip-deps", action="store_true")
     parser.add_argument("--skip-models", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="Preview registration without creating files or running installers")
+    parser.add_argument("--check", action="store_true", help="Run a read-only, payload-free health check on the local profile and exit")
     args = parser.parse_args()
+    if args.check:
+        report = diagnose_profile(args.home, args.codex_config, args.server_name)
+        print(json.dumps(report, indent=2, sort_keys=True))
+        if not report["ok"]:
+            raise SystemExit(1)
+        return
     home = args.home.resolve()
     args.codex_config = args.codex_config.resolve()
     vault = home / "vault"

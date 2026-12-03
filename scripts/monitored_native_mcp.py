@@ -9,6 +9,7 @@ import json
 import statistics
 import sys
 import time
+import uuid
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -91,14 +92,14 @@ class MetricsLog:
         if not memory_args and isinstance(arguments, dict) and arguments.get("name") == "memory":
             memory_args = arguments.get("arguments", {})
         requested = sorted(key for key in memory_args if key in {
-            "recall", "graph", "propose", "accept", "reject", "forget", "freshness", "relations",
-            "review-forget",
+            "recall", "graph", "propose", "review", "accept", "reject", "forget", "freshness",
+            "relations", "review_forget", "code_context",
         })
         row = {
             "operation": operation,
             "memory_arguments": requested,
             "latency_ms": elapsed,
-            "error": error or response.get("error") or (result.get("error") if isinstance(result, dict) else None),
+            "error": error or (response.get("error") if isinstance(response, dict) else None) or (result.get("error") if isinstance(result, dict) else None),
             "outcome_unknown": response.get("outcome_unknown") if isinstance(response, dict) else None,
             "tool_text_tokens": self.count(text) if text and self.count else None,
             "response_tokens": self.count_tokens(response) if isinstance(response, dict) else None,
@@ -118,7 +119,7 @@ class MetricsLog:
                 "packet_cache": retrieval.get("packet_cache"),
             },
             "packet_cache": {key: packet_cache.get(key) for key in (
-                "hits", "misses", "stores", "evictions", "invalidations", "entries", "scopes")},
+                "hits", "misses", "stores", "evictions", "invalidations", "stale_rejections", "entries", "scopes")},
             "timing_ms": {key: timing.get(key) for key in ("encode_ms", "candidates_ms", "rerank_ms", "final_ms")},
             "resource": {
                 "limited": host.get("resource_limited") if isinstance(host, dict) else None,
@@ -148,16 +149,18 @@ class MonitoredNativeMCP(NativeMCP):
         started = self.metrics.start()
         response = None
         error = None
+        request_id = uuid.uuid4().hex
         try:
             response = self.host.exchange({
                 "session": self.session,
-                "id": __import__("uuid").uuid4().hex,
+                "id": request_id,
                 "operation": operation,
                 "arguments": arguments,
             })
-            if (response.get("session") != self.session or "error" in response
+            if (not isinstance(response, dict) or response.get("session") != self.session
+                    or response.get("id") != request_id or "error" in response
                     or not isinstance(response.get("result"), dict)):
-                error = response.get("error") or "native_response_rejected"
+                error = (response.get("error") if isinstance(response, dict) else None) or "native_response_rejected"
                 raise ValueError("Native response rejected")
             return response["result"]
         except Exception:
@@ -185,10 +188,18 @@ def summarise(path):
     packet_cache_states = Counter()
     packet_cache_latest = {}
     rows = 0
+    malformed_lines = 0
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
-        row = json.loads(line)
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            malformed_lines += 1
+            continue
+        if not isinstance(row, dict):
+            malformed_lines += 1
+            continue
         rows += 1
         if isinstance(row.get("latency_ms"), (int, float)):
             latencies.append(row["latency_ms"])
@@ -236,6 +247,7 @@ def summarise(path):
     return {
         "schema": "memorycore-ai-monitor-summary/v1",
         "rows": rows,
+        "malformed_lines": malformed_lines,
         "latency_ms": stats(latencies),
         "tool_text_tokens": stats(tool_tokens),
         "response_tokens": stats(response_tokens),
@@ -272,7 +284,10 @@ def main():
     summary_parser.add_argument("--metrics", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "summary":
-        print(json.dumps(summarise(args.metrics), indent=2, sort_keys=True))
+        try:
+            print(json.dumps(summarise(args.metrics), indent=2, sort_keys=True))
+        except OSError as exc:
+            raise SystemExit(f"Unable to read metrics file {args.metrics}: {exc}") from None
         return
     if args.command != "serve":
         parser.error("select serve or summary")

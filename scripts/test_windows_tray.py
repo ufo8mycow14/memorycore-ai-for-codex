@@ -26,7 +26,13 @@ class WindowsTrayTests(unittest.TestCase):
             "--", sys.executable, "-c", "print('ok')",
         ])
         self.assertEqual(args.command[:2], [sys.executable, "-c"])
-        self.assertEqual(str(args.icon), "docs\\assets\\memorycore-ai-icon.ico")
+        self.assertEqual(args.icon, Path("docs/assets/memorycore-ai-icon.ico"))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            windows_tray.parse_args(["--pid", "123", "--set-min-idle-hours", "48"])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            windows_tray.parse_args([
+                "--pid", "123", "--preferences", "prefs.json", "--set-min-idle-hours", "nan",
+            ])
 
     def test_default_icon_path_uses_project_asset(self):
         icon = windows_tray.default_icon_path()
@@ -197,7 +203,7 @@ class WindowsTrayTests(unittest.TestCase):
 
     def test_standard_launcher_builds_local_tray_command(self):
         with tempfile.TemporaryDirectory(prefix="memorycore-tray-launcher-") as tmp:
-            home = Path(tmp) / "memorycore-ai-local"
+            home = (Path(tmp) / "memorycore-ai-local").resolve()
             host = home / "host.json"
             database = home / "vault" / "custom.sqlite3"
             host.parent.mkdir(parents=True)
@@ -212,6 +218,50 @@ class WindowsTrayTests(unittest.TestCase):
             self.assertIn(str(database), generated)
             self.assertIn("scripts.monitored_native_mcp", generated)
             self.assertIn(str(home / "tray-preferences.json"), generated)
+
+    def test_launcher_and_tray_report_malformed_config_cleanly(self):
+        with tempfile.TemporaryDirectory(prefix="memorycore-tray-corrupt-") as tmp:
+            home = Path(tmp)
+            (home / "host.json").write_text("{corrupt", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                start_windows_tray.host_database(home / "host.json")
+            prefs = home / "prefs.json"
+            prefs.write_text("{corrupt", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                windows_tray.load_preferences(prefs)
+
+    def test_provider_prompt_cache_preserves_zero_percent(self):
+        summary = windows_tray.provider_prompt_cache_summary({
+            "input_tokens": None,
+            "cached_input_tokens": None,
+            "cached_input_percent": 0.0,
+            "uncached_input_percent": 100.0,
+        })
+        self.assertEqual(summary["cached_input_percent"], 0.0)
+        self.assertEqual(summary["uncached_input_percent"], 100.0)
+
+    def test_tray_caches_and_destroys_icon_handle_once(self):
+        from unittest.mock import MagicMock, patch
+        if windows_tray.os.name != "nt":
+            self.skipTest("Windows tray icon lifecycle test requires Windows")
+        with tempfile.TemporaryDirectory(prefix="memorycore-tray-icon-") as tmp:
+            icon_file = Path(tmp) / "icon.ico"
+            icon_file.write_bytes(b"synthetic")
+            proc = windows_tray.MemoryCoreProcess(pid=windows_tray.os.getpid())
+            app = windows_tray.TrayApp(proc, icon=icon_file, project_dir=tmp)
+            app.hwnd = 42
+            fake_user32 = MagicMock()
+            fake_user32.LoadImageW.return_value = 999
+            fake_shell32 = MagicMock()
+            fake_shell32.Shell_NotifyIconW.return_value = 1
+            with patch.object(windows_tray.ctypes.windll, "user32", fake_user32), \
+                 patch.object(windows_tray.ctypes.windll, "shell32", fake_shell32):
+                app._add_icon()
+                app._update_icon()
+                app._update_icon()
+                app._cleanup()
+            fake_user32.LoadImageW.assert_called_once()
+            fake_user32.DestroyIcon.assert_called_once_with(999)
 
 
 if __name__ == "__main__":

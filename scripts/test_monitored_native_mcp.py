@@ -76,6 +76,53 @@ class MonitoredNativeMCPTests(unittest.TestCase):
         self.assertEqual(result["packet_cache_effect"]["estimated_full_retrievals_avoided"], 7)
         self.assertEqual(result["resource_pressure_events"], {"system_cpu_pressure": 1})
         self.assertEqual(result["included_memories"]["count"], 0)
+        self.assertEqual(result["malformed_lines"], 0)
+
+    def test_mismatched_response_id_is_rejected_and_logged(self):
+        self.initialize()
+        self.host.exchange.return_value = {
+            "id": "wrong-id",
+            "session": "fixed",
+            "result": {"result": {"content": [{"type": "text", "text": "{}"}]}},
+        }
+        response = self.server.handle({
+            "jsonrpc": "2.0",
+            "id": "call-mismatch",
+            "method": "tools/call",
+            "params": {"name": "memory", "arguments": {"recall": "synthetic query"}},
+        })
+        self.assertIn("error", response)
+        row = json.loads(self.metrics.read_text(encoding="utf-8"))
+        self.assertEqual(row["error"], "native_response_rejected")
+        self.assertNotIn("synthetic query", json.dumps(row))
+
+    def test_memory_arguments_log_review_forget_review_and_code_context(self):
+        self.initialize()
+        for key, value in (("review_forget", "abc"), ("review", "def"), ("code_context", "fn")):
+            self.host.exchange.side_effect = lambda req: {
+                "id": req["id"],
+                "session": "fixed",
+                "result": {"result": {"content": [{"type": "text", "text": "{}"}]}},
+            }
+            resp = self.server.handle({
+                "jsonrpc": "2.0",
+                "id": f"call-{key}",
+                "method": "tools/call",
+                "params": {"name": "memory", "arguments": {key: value}},
+            })
+            self.assertIn("result", resp)
+        logged = [json.loads(line)["memory_arguments"] for line in self.metrics.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(logged, [["review_forget"], ["review"], ["code_context"]])
+
+    def test_summary_skips_malformed_jsonl_lines(self):
+        self.metrics.write_text(
+            json.dumps({"latency_ms": 5, "error": None, "memory_arguments": ["recall"], "packet": {}, "retrieval": {}, "resource": {}})
+            + "\n{truncated json line\n[]\n",
+            encoding="utf-8",
+        )
+        result = summarise(self.metrics)
+        self.assertEqual(result["rows"], 1)
+        self.assertEqual(result["malformed_lines"], 2)
 
 
 if __name__ == "__main__":

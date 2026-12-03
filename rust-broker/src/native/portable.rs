@@ -133,9 +133,8 @@ impl Database {
                     )?;
                     match table {
                         "cortex_memory" => {
-                            let payload = self.verify_memory(&row)?;
+                            let (raw, payload) = self.verify_memory_raw(&row)?;
                             let detail = self.detail(&row)?;
-                            let raw = codec::decompress(row.bytes("payload_blob")?)?;
                             ensure(
                                 (1..=5).contains(&row.int("memory_type")?)
                                     && (0..=3).contains(&row.int("sensitivity")?)

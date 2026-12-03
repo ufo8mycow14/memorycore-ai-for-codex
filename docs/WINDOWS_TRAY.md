@@ -32,11 +32,11 @@ Build or choose the MemoryCore AI command you want to supervise, then place it a
 python -B scripts\windows_tray.py `
   --cwd . `
   --metrics outputs\memorycore-ai-metrics.jsonl `
-  --database C:\Users\kaoro\.codex\memorycore-ai-local\vault\memorycore-ai.sqlite3 `
-  --preferences C:\Users\kaoro\.codex\memorycore-ai-local\tray-preferences.json `
+  --database C:\Users\<you>\.codex\memorycore-ai-local\vault\memorycore-ai.sqlite3 `
+  --preferences C:\Users\<you>\.codex\memorycore-ai-local\tray-preferences.json `
   --usage-report outputs\memorycore-ai-usage.json `
   --status-file outputs\memorycore-ai-tray-status.json `
-  -- python -B -m scripts.monitored_native_mcp serve --binary rust-broker\target\release\memorycore-ai-broker.exe --config C:\Users\kaoro\.codex\memorycore-ai-local\host.json --cache C:\Users\kaoro\.codex\memorycore-ai-local\cache --session memorycore-ai-local --metrics outputs\memorycore-ai-metrics.jsonl
+  -- python -B -m scripts.monitored_native_mcp serve --binary rust-broker\target\release\memorycore-ai-broker.exe --config C:\Users\<you>\.codex\memorycore-ai-local\host.json --cache C:\Users\<you>\.codex\memorycore-ai-local\model-cache --session memorycore-ai-local --metrics outputs\memorycore-ai-metrics.jsonl
 ```
 
 The companion exits when the launched process exits unless `--keep-after-exit` is supplied.
@@ -58,14 +58,14 @@ The tray keeps UI-editable preferences in a separate JSON file so it does not ad
 ```powershell
 python -B scripts\windows_tray.py `
   --pid 12345 `
-  --preferences C:\Users\kaoro\.codex\memorycore-ai-local\tray-preferences.json `
+  --preferences C:\Users\<you>\.codex\memorycore-ai-local\tray-preferences.json `
   --set-min-idle-hours 24 `
   --set-auto-archive-hours 168 `
   --set-auto-delete-days 365 `
   --status-json
 ```
 
-`--set-min-idle-hours` controls the tray preference for the chat-generation idle gate that defaults to 24 hours in `scripts/chat_memory.py`. `--set-auto-delete-days` mirrors the native archive-retention control; the live broker command remains `archive-retention` and should be used for enforcement. `--set-auto-archive-hours` is a tray preference until automatic chat/archive ingestion is certified.
+Passing any `--set-*` preference flag requires `--preferences` so settings are never silently ignored; preferences and status snapshots are written atomically. `--set-min-idle-hours` controls the tray preference for the chat-generation idle gate that defaults to 24 hours in `scripts/chat_memory.py`. `--set-auto-delete-days` mirrors the native archive-retention control; the live broker command remains `archive-retention` and should be used for enforcement. `--set-auto-archive-hours` is a tray preference until automatic chat/archive ingestion is certified.
 
 ## Tray Menu
 
