@@ -25,7 +25,7 @@ class StdioPeer:
         self.reader.start()
         try:
             result = self.request("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
-                "clientInfo": {"name": "memorycore-ai-synthetic", "version": "0.9.0-dev"}})
+                "clientInfo": {"name": "memorycore-ai-synthetic", "version": "0.10.0-dev"}})
             if result.get("protocolVersion") not in {"2024-11-05", "2025-03-26", "2025-06-18"}:
                 raise ValueError("unsupported MCP version")
             self.notify("notifications/initialized", {})

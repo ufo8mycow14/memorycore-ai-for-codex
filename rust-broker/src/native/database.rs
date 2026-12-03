@@ -303,6 +303,9 @@ impl Database {
         Ok((row, payload))
     }
     pub fn verify_memory(&self, row: &Row) -> Result<[String; 5]> {
+        Ok(self.verify_memory_raw(row)?.1)
+    }
+    pub fn verify_memory_raw(&self, row: &Row) -> Result<(Vec<u8>, [String; 5])> {
         row.verify()?;
         let raw = codec::decompress(row.bytes("payload_blob")?)?;
         let mut canonical = vec![
@@ -315,18 +318,18 @@ impl Database {
             sha(&canonical) == row.bytes("checksum_sha256")?,
             "semantic integrity failure",
         )?;
-        let fields = codec::decode(row.bytes("payload_blob")?)?;
+        let fields = codec::decode_raw(&raw)?;
         for f in &fields {
             policy::check_text(f, policy::MAX_TEXT)?;
         }
-        Ok(fields)
+        Ok((raw, fields))
     }
     pub fn detail(&self, row: &Row) -> Result<String> {
         let detail = self.row("cortex_detail", "memory_id", row.bytes("memory_id")?)?;
         let raw = codec::decompress(detail.bytes("detail_blob")?)?;
+        let digest = sha(&raw);
         ensure(
-            sha(&raw) == detail.bytes("checksum_sha256")?
-                && sha(&raw) == row.bytes("detail_sha256")?,
+            digest == detail.bytes("checksum_sha256")? && digest == row.bytes("detail_sha256")?,
             "detail integrity failure",
         )?;
         let result = String::from_utf8(raw)?;
@@ -343,8 +346,8 @@ impl Database {
         let (row, mut fields) = self.memory(scope, id, false)?;
         policy::check_text(path, policy::MAX_TEXT)?;
         fields[4] = path.into();
-        let payload = codec::encode([&fields[0], &fields[1], &fields[2], &fields[3], &fields[4]])?;
-        let raw = codec::decompress(&payload)?;
+        let raw = codec::encode_raw([&fields[0], &fields[1], &fields[2], &fields[3], &fields[4]]);
+        let payload = codec::compress(&raw)?;
         let mut canonical = vec![row.int("memory_type")? as u8, row.int("sensitivity")? as u8];
         canonical.extend_from_slice(scope.as_bytes());
         canonical.extend_from_slice(&raw);
@@ -364,15 +367,14 @@ impl Database {
             fields[3],
             self.detail(&row)?
         ));
-        self.conn.execute(
-            "DELETE FROM cortex_term WHERE memory_pk=?",
-            [row.int("memory_pk")?],
-        )?;
+        let pk = row.int("memory_pk")?;
+        self.conn
+            .execute("DELETE FROM cortex_term WHERE memory_pk=?", [pk])?;
+        let mut statement = self
+            .conn
+            .prepare_cached("INSERT INTO cortex_term VALUES(?,?)")?;
         for token in terms {
-            self.conn.execute(
-                "INSERT INTO cortex_term VALUES(?,?)",
-                params![row.int("memory_pk")?, codec::term_hash(&token)],
-            )?;
+            statement.execute(params![pk, codec::term_hash(&token)])?;
         }
         Ok(())
     }
@@ -424,10 +426,11 @@ impl Database {
         ] {
             policy::check_text(value, policy::MAX_TEXT)?;
         }
-        let payload = codec::encode([subject, summary, "", keywords, source])?;
+        let raw = codec::encode_raw([subject, summary, "", keywords, source]);
+        let payload = codec::compress(&raw)?;
         Ok(PreparedMemory {
             args_digest: sha(canonical(args, false)?.as_bytes()),
-            raw: codec::decompress(&payload)?,
+            raw,
             payload,
             detail: codec::compress(detail.as_bytes())?,
             terms: codec::tokenize(&format!("{subject} {summary} {keywords} {detail}"))

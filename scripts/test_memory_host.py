@@ -11,7 +11,7 @@ import sys
 import threading
 import queue
 from scripts import test_rust_encryption as fixtures
-from scripts.memory_host import (MemoryHost, unique_object, Embeddings, QueryModels, ScopePolling,
+from scripts.memory_host import (MemoryHost, RecallPacketCache, unique_object, Embeddings, QueryModels, ScopePolling,
                                  vector_write_batches, interactive_request_is_write,
                                  foreground_pool_sizes)
 from scripts.model_pool import ModelPool
@@ -605,8 +605,67 @@ class EmbeddingSchedulingTests(unittest.TestCase):
         self.assertEqual(len(embeddings.cache),1)
         self.assertEqual(embeddings.cached_bytes,1056)
 
+    def test_packet_cache_verifies_source_freshness_db_state_ttl_and_pressure(self):
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="memorycore-packet-cache-") as tmp:
+            root=Path(tmp)
+            src_dir=root/"sources"
+            src_dir.mkdir()
+            src_file=src_dir/"fact.md"
+            src_file.write_text("Fact: Synthetic region is Adelaide.\n",encoding="utf-8")
+            db_file=root/"vault.sqlite3"
+            db_file.write_bytes(b"synthetic-db-v1")
+            session={"id":"chat-0","scope":"synthetic:cache","source_root":str(src_dir)}
+            clock=[100.0]
+            cache=RecallPacketCache(db_file,max_entries=8,ttl_seconds=30.0,clock=lambda:clock[0],wall_clock=lambda:1_700_000_000.0)
+            key=cache.key("chat-0","synthetic:cache","memory",{"recall":"region"},"model-a","rerank-a")
+            packet_body={
+                "mode":"verified_hybrid",
+                "packet":'Memory data; {"scope":"synthetic:cache","source":"fact.md"}\n{"id":"1","subject":"Region","summary":"Adelaide"}\nomitted=0; candidates_capped=false',
+            }
+            response={"session":"chat-0","id":"1","result":{"result":{"content":[{"type":"text","text":json.dumps(packet_body)}]}}}
+            telemetry={"vector_state":"ready","reranker_state":"ready","excluded_inactive_or_unfresh":0}
+            gen=cache.generation("synthetic:cache")
+            db_before=cache.vault_state()
+            self.assertTrue(cache.put(key,session,response,telemetry,expected_generation=gen,db_state_before=db_before))
+            # Unchanged source and vault -> cache hit.
+            hit=cache.get(key,session)
+            self.assertIsNotNone(hit)
+            self.assertEqual(cache.snapshot()["hits"],1)
+            # Modify bound source on disk with SAME byte length -> cryptographic freshness check rejects hit!
+            src_file.write_text("Fact: Synthetic region is Brisbane.\n",encoding="utf-8")
+            self.assertIsNone(cache.get(key,session))
+            self.assertEqual(cache.snapshot()["stale_rejections"],1)
+            # Re-store and verify external DB modification invalidates cache.
+            gen=cache.generation("synthetic:cache")
+            db_before=cache.vault_state()
+            self.assertTrue(cache.put(key,session,response,telemetry,expected_generation=gen,db_state_before=db_before))
+            db_file.write_bytes(b"synthetic-db-v2")
+            self.assertIsNone(cache.get(key,session))
+            self.assertGreaterEqual(cache.snapshot()["invalidations"],1)
+            # Re-store and verify TTL expiration.
+            gen=cache.generation("synthetic:cache")
+            db_before=cache.vault_state()
+            self.assertTrue(cache.put(key,session,response,telemetry,expected_generation=gen,db_state_before=db_before))
+            clock[0]+=31.0
+            self.assertIsNone(cache.get(key,session))
+            # Re-store and verify memory pressure clears packet cache.
+            gen=cache.generation("synthetic:cache")
+            db_before=cache.vault_state()
+            self.assertTrue(cache.put(key,session,response,telemetry,expected_generation=gen,db_state_before=db_before))
+            cache.set_memory_pressure(True)
+            self.assertEqual(cache.snapshot()["entries"],0)
+            self.assertFalse(cache.put(key,session,response,telemetry,expected_generation=gen,db_state_before=db_before))
+            # Warming/lagging/stale responses are never cached.
+            cache.set_memory_pressure(False)
+            self.assertFalse(cache.put(key,session,response,{"vector_state":"warming","reranker_state":"ready"},expected_generation=gen,db_state_before=db_before))
+            self.assertFalse(cache.put(key,session,response,{"vector_state":"ready","reranker_state":"ready","excluded_inactive_or_unfresh":1},expected_generation=gen,db_state_before=db_before))
 
-@unittest.skipUnless(os.environ.get("MEMORYCORE_AI_VECTOR_BINARY"),"native vector build required")
+
+@unittest.skipUnless(
+    os.environ.get("MEMORYCORE_AI_VECTOR_BINARY") and fixtures.BINARY.is_file(),
+    "set MEMORYCORE_AI_VECTOR_BINARY and MEMORYCORE_AI_SQLCIPHER_BINARY to the SQLCipher/vector build",
+)
 class MemoryHostTests(unittest.TestCase):
     def test_host_deletes_project_data_with_generation_disabled(self):
         for session in self.h.config["sessions"]:
@@ -685,8 +744,22 @@ class MemoryHostTests(unittest.TestCase):
         result=self.recall(host)
         self.assertIn("Automobile",result["packet"])
         self.assertEqual(self.last_telemetry["retrieval"]["vector_state"],"ready")
+        self.assertEqual(self.last_telemetry["retrieval"]["packet_cache"],"miss")
         self.assertEqual(result["mode"],"verified_hybrid")
+        # Repeated unchanged recall hits the source-checked packet cache.
+        second=self.recall(host)
+        self.assertEqual(second["packet"],result["packet"])
+        self.assertEqual(self.last_telemetry["retrieval"]["packet_cache"],"hit")
+        self.assertEqual(self.last_telemetry["packet_cache"]["hits"],1)
         self.assertNotIn("Automobile",self.recall(host,session="chat-1")["packet"])
+        # Mutating the source file on disk invalidates the cached recall immediately.
+        source_path=Path(self.h.config["sessions"][0]["source_root"])/"service.md"
+        original_bytes=source_path.read_bytes()
+        source_path.write_bytes(b"Fact: The automobile needs quarterly inspection.")
+        self.assertNotIn("Automobile",self.recall(host)["packet"])
+        self.assertGreaterEqual(self.last_telemetry["packet_cache"]["stale_rejections"],1)
+        source_path.write_bytes(original_bytes)
+        self.assertIn("Automobile",self.recall(host)["packet"])
         host.broker.admin("chat-0","lifecycle",{"memory_id":self.saved,"action":"archive"})
         self.assertNotIn("Automobile",self.recall(host)["packet"])
 

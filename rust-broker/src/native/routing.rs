@@ -2,7 +2,9 @@ use super::{
     Result, canonical,
     database::{boolean, field, text},
     ensure, json,
-    knowledge::{Knowledge, binding, checked, digest, inspect, keys, source_read, tokens},
+    knowledge::{
+        Knowledge, SourceReader, binding, checked, digest, inspect_with, keys, source_read, tokens,
+    },
     policy,
 };
 use rusqlite::{params, types::Value as Sql};
@@ -90,17 +92,23 @@ fn boundary(a: &Value, current: &Value, sessions: &[Value]) -> Result<Value> {
     } else {
         let message = field(a, "message")?;
         policy::check_text(message, 65536)?;
-        if regex::Regex::new(
-            r"(?i)\b(?:keep (?:this|it) (?:here|in (?:this|the current) chat)|stay in this chat)\b",
-        )?
-        .is_match(message)
-        {
+        static KEEP_HERE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        static TASK_MARKER_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let keep_here_re = KEEP_HERE_RE.get_or_init(|| {
+            regex::Regex::new(
+                r"(?i)\b(?:keep (?:this|it) (?:here|in (?:this|the current) chat)|stay in this chat)\b",
+            )
+            .expect("valid static keep-here regex")
+        });
+        let task_marker_re = TASK_MARKER_RE.get_or_init(|| {
+            regex::Regex::new(
+                r"^\s*(New task|Return to task|Resume task):\s*([a-zA-Z0-9_.-]{1,80})(?:\s|$)",
+            )
+            .expect("valid static task-marker regex")
+        });
+        if keep_here_re.is_match(message) {
             j!({"task_key":current["task_key"],"keep_here":true})
-        } else if let Some(c) = regex::Regex::new(
-            r"^\s*(New task|Return to task|Resume task):\s*([a-zA-Z0-9_.-]{1,80})(?:\s|$)",
-        )?
-        .captures(message)
-        {
+        } else if let Some(c) = task_marker_re.captures(message) {
             let returning = &c[1] != "New task";
             let key = &c[2];
             if returning && !sessions.iter().any(|s| s["task_key"] == key) {
@@ -409,11 +417,14 @@ pub fn recall(k: &Knowledge, a: &Value) -> Result<Value> {
     let bindings = p["source_bindings"]
         .as_array()
         .ok_or("invalid source bindings")?;
-    for b in bindings {
-        ensure(
-            inspect(k.session, b) == "fresh",
-            "checkpoint source changed",
-        )?;
+    if !bindings.is_empty() {
+        let reader = SourceReader::new(k.session);
+        for b in bindings {
+            ensure(
+                inspect_with(&reader, b) == "fresh",
+                "checkpoint source changed",
+            )?;
+        }
     }
     validate_state(&p["state"], true)?;
     let mut state = serde_json::Map::new();

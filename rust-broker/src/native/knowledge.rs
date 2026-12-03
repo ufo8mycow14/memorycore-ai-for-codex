@@ -184,7 +184,7 @@ fn source_error_state(error: &(dyn std::error::Error + 'static)) -> String {
     .into()
 }
 
-fn inspect_with(reader: &Result<SourceReader<'_>>, v: &Value) -> String {
+pub(super) fn inspect_with(reader: &Result<SourceReader<'_>>, v: &Value) -> String {
     let result = match reader {
         Ok(reader) => reader.read(v["path"].as_str().unwrap_or("")),
         Err(error) => return source_error_state(error.as_ref()),
@@ -519,9 +519,13 @@ impl<'a> Knowledge<'a> {
         let raw = source_read(self.session, path)?;
         let source = std::str::from_utf8(&raw)?;
         let lines = split_lines(source);
-        let re = regex::Regex::new(
-            r"^(Decision|Fact|Procedure|Episode|Requirement|Constraint|Unfinished):\s+(.+)$",
-        )?;
+        static PROPOSE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let re = PROPOSE_RE.get_or_init(|| {
+            regex::Regex::new(
+                r"^(Decision|Fact|Procedure|Episode|Requirement|Constraint|Unfinished):\s+(.+)$",
+            )
+            .expect("valid static propose regex")
+        });
         let starts: Vec<_> = lines
             .iter()
             .enumerate()

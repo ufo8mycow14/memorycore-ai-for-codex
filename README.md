@@ -90,6 +90,8 @@ I keep the technical details in linked guides with source references:
 - [Storage and lifecycle](docs/STORAGE_AND_LIFECYCLE.md): record layout, compression, integrity, corrections, retention, encryption, deletion and recovery.
 - [Interfaces and operations](docs/INTERFACES.md): session configuration, raw broker versus MCP requests, review actions, limits and monitoring.
 - [Memory consolidation and retention](docs/MEMORY_RULES.md): the 24-hour idle window, quota checks, separate memory controls and retention clocks.
+- [Windows tray companion](docs/WINDOWS_TRAY.md): payload-free Windows notification-area status, metrics, preferences and local launcher.
+- [Model-aware caching strategy](docs/CACHING_STRATEGY.md): keeping provider prompt caching, MemoryCore recall-packet caching and context reduction distinct.
 
 I distinguish compressed storage bytes, compact vector indexes and reduced prompt context. Each has a different cost and must be measured separately.
 
@@ -132,12 +134,41 @@ I target four avoidable costs:
 
 I count token reduction as useful only when the answer remains correct and the full workflow costs less. Shorter packets, compressed database bytes and quantised vectors do **not** by themselves prove lower provider usage or bills. I make no universal percentage-saving claim. My [evaluation guide](docs/EVALUATION.md) explains what a meaningful comparison needs to include.
 
+### Cache benchmark snapshot
+
+![Cache benchmark results](docs/assets/cache-benchmark.svg)
+
+The current payload-free cache benchmark records cache reuse separately from other token-saving measures such as shorter recall packets, context routing and avoiding stale chat history.
+
+| Metric | Result |
+| --- | ---: |
+| Runs | 2 |
+| Total duration | 600.01s |
+| Model / reasoning | gpt-5.5 / medium |
+| Total events | 50,205 |
+| Total token delta measured | 2,724,406 |
+| Cache hits | 25,811 |
+| Cache misses | 4,311 |
+| Hit rate | 85.69% |
+| Invalidations | 11,381 |
+
+Estimated potential token saving from cache hits:
+
+| Tokens per cache hit | Estimated saving | Share of measured token delta |
+| ---: | ---: | ---: |
+| 25 | 645,275 tokens | 19.2% |
+| 50 | 1,290,550 tokens | 32.2% |
+| 100 | 2,581,100 tokens | 48.7% |
+| 200 | 5,162,200 tokens | 65.5% |
+
+These are cache-hit estimates, not billed-usage claims. Direct measured savings still require paired comparable runs with the same task objective, model and reasoning profile.
+
 ## What it works with
 
 | Surface | Current position |
 | --- | --- |
 | Python 3.12+ | Reference CLI, tests, semantic host and MCP adapters. |
-| Rust | Native broker; Cargo lockfile included. Windows development has used Rust 1.98.0. |
+| Rust | Native broker; Cargo lockfile included. Windows development has used Rust 1.98.0 and 1.100.1. |
 | SQLite / SQLCipher | Local persistence; encryption requires the SQLCipher feature and explicit key configuration. |
 | MCP over stdio | Dedicated, host-configured local adapter exposing one compact `memory` tool. Client compatibility still needs validation. |
 | OpenAI Codex | Primary intended client, through the local MCP adapter and explicit configuration helper. Automatic chat capture and control over platform history are not implemented. |
