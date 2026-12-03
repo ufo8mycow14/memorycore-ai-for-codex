@@ -103,7 +103,7 @@ class SetupTests(unittest.TestCase):
 
         if not setup.BINARY.exists():
             return
-        home = self.root / "healthy"
+        home = (self.root / "healthy").resolve()
         sources = home / "sources"
         vault = home / "vault"
         sources.mkdir(parents=True)
