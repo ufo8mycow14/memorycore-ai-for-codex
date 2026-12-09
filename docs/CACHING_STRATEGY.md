@@ -78,20 +78,16 @@ The tray can show a simple caching panel without exposing payloads:
 - volatile packet size and omitted-memory counts;
 - quality guardrail status for paired evaluations.
 
-## Implementation Status vs Plan
+## Implementation Plan
 
-Currently implemented in this repository:
-- `scripts/lifecycle_usage.py`: tracks `cache_write_tokens` separately from ordinary and cached input counters in usage summaries.
-- `scripts/memory_host.py` (`RecallPacketCache`): TTL- and size-bounded local recall-packet cache that re-checks DB/WAL disk fingerprints and bound source-file SHA-256 hashes on every hit.
-- `scripts/monitored_native_mcp.py` and `scripts/windows_tray.py`: expose payload-free `packet_cache` telemetry alongside separate provider prompt-cache ratios.
-- `scripts/benchmark_cache.py`: reproducible local latency and invalidation benchmark for `RecallPacketCache`.
-
-Not yet implemented (design roadmap only):
-1. Local JSON model capability registry (`cache_mode`, `supports_breakpoints`, `minimum_cacheable_length`).
-2. Three-zone request-layout planner emitting stable-prefix, semi-stable and volatile section digests.
-3. Direct OpenAI Responses API adapter capturing live provider usage counters.
-4. Automated paired cold/warm/miss evaluation fixtures across model profiles and reasoning levels.
-5. Digest-based provider cache-miss diagnostics.
+1. Extend usage accounting to track `cache_write_tokens` and exact model profiles.
+2. Add a model capability registry loaded from local JSON and refreshed only by explicit review.
+3. Add a request-layout planner that emits stable-prefix, semi-stable and volatile sections with digests.
+4. Add an OpenAI adapter path that records actual Responses usage fields when available.
+5. Teach evaluation fixtures to run cold/warm/miss cases across each supported model profile and reasoning level.
+6. Add payload-free cache metrics to `monitored_native_mcp` and expose summaries through the Windows tray.
+7. Add cache-miss diagnostics that compare request digests and settings, not prompt text.
+8. Gate any public savings claim on matched model profile, matched task quality and complete observed usage.
 
 ## Non-Goals
 

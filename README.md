@@ -2,41 +2,41 @@
 
 [![MemoryCore AI architecture for Codex: an assistant sends a question to MemoryCore, which uses local embedding and reranking models, a TurboVec four-bit vector index and a SQLite or SQLCipher vault to return compact context with relevant facts and provenance.](docs/assets/memorycore-architecture.png)](docs/ARCHITECTURE.md)
 
-**Local persistent memory for Codex, Antigravity, Claude Code and other MCP AI clients. Relevant context. Less repeated work.**
+**Local persistent memory for Codex. Relevant context. Less repeated work.**
 
 [![Development](https://img.shields.io/badge/stage-working%20development%20build-orange)](#development-stage)
 [![CI](https://github.com/ufo8mycow14/memorycore-ai-for-codex/actions/workflows/ci.yml/badge.svg)](https://github.com/ufo8mycow14/memorycore-ai-for-codex/actions/workflows/ci.yml)
 [![Licence: Apache 2.0](https://img.shields.io/badge/licence-Apache%202.0-blue)](LICENSE)
 
-I’m building **MemoryCore Ai - For Codex**, a **local persistent memory system for OpenAI Codex and other MCP-capable AI coding tools** (including Antigravity, Claude Code, Gemini CLI and OpenCode) using a **Model Context Protocol (MCP)** adapter. My goal is shared, project-scoped memory across AI sessions and less token wastage from repeatedly pasting history, rediscovering decisions and dragging irrelevant context between chats.
+I’m building **MemoryCore Ai - For Codex**, a **local persistent memory system for OpenAI Codex** with a **Model Context Protocol (MCP)** adapter. My goal is better memory for Codex project work and less token wastage from repeatedly loading history, rediscovering decisions and carrying irrelevant context into the next task.
 
 My aim is to remember the right information, retain its source and qualifications, and retrieve only what the current question needs. Memory is useful when it helps work continue accurately; a larger archive alone does not achieve that.
 
-## Why persistent memory across AI coding tools?
+## Why persistent memory for Codex?
 
-I designed MemoryCore around longer-running software and research projects, where decisions, constraints and unfinished work need to remain useful across sessions and across different AI programs working on the same repository. Instead of relying on repeated conversation replay, I store reviewed facts with their sources and retrieve a compact, token-budgeted packet for the current question.
+I designed MemoryCore around longer-running Codex projects, where decisions, constraints and unfinished work need to remain useful across sessions. Instead of relying on repeated conversation replay, I store reviewed facts with their sources and retrieve a compact packet for the current question.
 
-My approach combines **MCP memory adapters**, **local semantic search with TurboVec**, **source-checked local recall-packet caching**, source freshness checks and explicit retention controls. I keep raw storage compression and local cache latency strictly separate from **provider token savings**: the important result is less repeated context without losing the evidence needed to work accurately.
+My approach combines **Codex memory through MCP**, **semantic search with TurboVec**, source freshness checks and explicit retention controls. I keep raw storage compression separate from **token efficiency**: the important result is less repeated context without losing the evidence needed to work accurately.
 
-I maintain this as an independent project. Every capability table below separates what actually executes end-to-end in this repository from passive policy gates, standalone experiments and future roadmap work.
+I maintain this as an independent project for Codex workflows. The implementation and integration limits below describe what is actually available.
 
-## Delayed memory consolidation: the 24-hour idle eligibility gate
+## Delayed memory consolidation: the 24-hour idle window
 
-This repository includes a **host-invoked delayed memory consolidation eligibility gate** (`background-propose` in `rust-broker/src/native/generation.rs` and `scripts/generation_quota.py`): when called by a trusted host, it requires a chat to be **inactive for at least 24 hours** before returning `eligible` for deterministic source-block extraction (`Decision:`, `Fact:`, `Procedure:`, `Requirement:`, etc.) into reviewable proposals. Accepted proposals then become durable memories.
+I use **delayed memory consolidation with a 24-hour idle window**: a chat must be **inactive for at least 24 hours** before it becomes eligible for background extraction of useful facts into reviewable memory proposals. Accepted proposals then become durable memories. This gives work time to settle before I retain its conclusions.
 
-This is a **passive eligibility gate**, not a background daemon or LLM chat extractor:
+This is a delay in forming background memories, not a rule that everything lives in a cache for 24 hours. Recall caches, staged material and durable memory each have separate lifetimes.
 
-- It is invoked through the raw broker `background-propose` operation (not the MCP `memory` tool).
-- The repository does **not** install an automatic chat-capture feed, background scheduler, live quota connector or LLM transcript summariser.
-- Recall caches, staged material and durable memory each have separate lifetimes.
+The clock runs from the **last activity**, so returning to the chat moves the earliest eligible time forward. If the last activity was Monday at 10:00, the earliest eligibility is Tuesday at 10:00. Another message on Monday at 18:00 moves that to Tuesday at 18:00. This is an idle threshold, not a daily scheduled run.
 
-When a trusted host invokes the gate, the clock runs from the host-observed **last activity**, so returning to the chat moves the earliest eligible time forward (Monday 10:00 -> Tuesday 10:00; further activity Monday 18:00 -> Tuesday 18:00). Before returning `eligible`, the gate also requires:
+Before a background pass can proceed, I also require:
 
-- Memory generation enabled for the session and no active chat turn (`active=false`).
-- Trusted chat and quota observations no older than **60 seconds**, with at least **25% remaining** in every supplied quota window.
+- Memory generation enabled for the session and no active chat turn.
+- Trusted chat and quota observations no older than **60 seconds**.
 - No disqualifying external context when that optional policy is enabled.
 
-Existing memory recall and authorised manual saves do not wait 24 hours. I explain the separate staging-expiry and archive-retention clocks in [memory consolidation and retention](docs/MEMORY_RULES.md).
+Existing memory recall and authorised manual saves do not have to wait 24 hours. The delay applies to background extraction/proposals, not permission to keep the only copy of completed work in RAM. Durable staging, source checks, review and session permissions remain separate requirements.
+
+The current build implements and tests this eligibility gate. A trusted host must invoke it and supply current observations; I do not claim an installed automatic chat-capture feed or a timer that guarantees generation at the 24-hour mark. I explain the separate staging-expiry and archive-retention clocks in [memory consolidation and retention](docs/MEMORY_RULES.md).
 
 ## Memory processing and retention rules
 
@@ -134,29 +134,34 @@ I target four avoidable costs:
 
 I count token reduction as useful only when the answer remains correct and the full workflow costs less. Shorter packets, compressed database bytes and quantised vectors do **not** by themselves prove lower provider usage or bills. I make no universal percentage-saving claim. My [evaluation guide](docs/EVALUATION.md) explains what a meaningful comparison needs to include.
 
-### Reproducible local cache benchmark
+### Cache benchmark snapshot
 
-![Local recall-packet cache benchmark results](docs/assets/cache-benchmark.svg)
+![Cache benchmark results](docs/assets/cache-benchmark.svg)
 
-`scripts/benchmark_cache.py` measures local `RecallPacketCache` behaviour against the real Rust broker, TurboVec 1.0.0 index, and local ONNX models (`bge-small-en-v1.5-int8` and `minilm-l6-range7`) on 40 source-bound synthetic records over 30 MCP recall runs:
+The current payload-free cache benchmark records cache reuse separately from other token-saving measures such as shorter recall packets, context routing and avoiding stale chat history.
 
-| Metric | Measured result |
+| Metric | Result |
 | --- | ---: |
-| Workload | 40 source-bound records, 30 MCP recall runs |
-| Uncached semantic recall (median / p95 / mean) | 45.58 ms / 116.71 ms / 52.00 ms |
-| Cached hits with DB/WAL + SHA-256 source re-check (29 hits) | 9.89 ms / 12.08 ms / 10.09 ms |
-| Median local latency speedup | 4.61x faster (-78.3% median) |
-| Byte-identical recall output | Verified (`true` across all 30 runs) |
-| Source-edit cache invalidation | Verified (`stale_rejections: 1` on file edit) |
-| Cached payload footprint | 1,290 bytes (1 scope, 1 entry) |
+| Runs | 2 |
+| Total duration | 600.01s |
+| Model / reasoning | gpt-5.5 / medium |
+| Total events | 50,205 |
+| Total token delta measured | 2,724,406 |
+| Cache hits | 25,811 |
+| Cache misses | 4,311 |
+| Hit rate | 85.69% |
+| Invalidations | 11,381 |
 
-Reproduce locally after building the native broker and provisioning the local models:
+Estimated potential token saving from cache hits:
 
-```sh
-python -B -m scripts.benchmark_cache --binary <broker> --cache <model-cache> --records 40 --runs 30
-```
+| Tokens per cache hit | Estimated saving | Share of measured token delta |
+| ---: | ---: | ---: |
+| 25 | 645,275 tokens | 19.2% |
+| 50 | 1,290,550 tokens | 32.2% |
+| 100 | 2,581,100 tokens | 48.7% |
+| 200 | 5,162,200 tokens | 65.5% |
 
-These numbers measure local MemoryCore recall latency and cache correctness. They are **not** claims of billed model-provider token savings; direct provider token-saving comparisons require paired runs with matched tasks, models and reasoning profiles (see [evaluation guide](docs/EVALUATION.md) and [caching strategy](docs/CACHING_STRATEGY.md)).
+These are cache-hit estimates, not billed-usage claims. Direct measured savings still require paired comparable runs with the same task objective, model and reasoning profile.
 
 ## What it works with
 
@@ -165,10 +170,9 @@ These numbers measure local MemoryCore recall latency and cache correctness. The
 | Python 3.12+ | Reference CLI, tests, semantic host and MCP adapters. |
 | Rust | Native broker; Cargo lockfile included. Windows development has used Rust 1.98.0 and 1.100.1. |
 | SQLite / SQLCipher | Local persistence; encryption requires the SQLCipher feature and explicit key configuration. |
-| MCP over stdio | Dedicated, host-configured local adapter exposing one compact `memory` tool compatible with Codex, Antigravity, Claude Code and other stdio MCP clients. |
-| OpenAI Codex, Antigravity & other AI clients | Standard stdio MCP integration sharing project-scoped local vaults. In this public synthetic build, automatic chat capture and control over client platform history are not included. |
-| Graphify, GitNexus, Serena | Read-only `code_context` adapters wired into `MemoryHost` (when host-configured via `code_providers`) with contract tests; unconfigured sessions fail closed. |
-| Continuity experiments | Standalone CLI/library modules (`scripts/session_routing.py`, `scripts/fresh_context.py`, `scripts/routing_cli.py`); not exposed as automatic MCP actions. |
+| MCP over stdio | Dedicated, host-configured local adapter exposing one compact `memory` tool. Client compatibility still needs validation. |
+| OpenAI Codex | Primary intended client, through the local MCP adapter and explicit configuration helper. Automatic chat capture and control over platform history are not implemented. |
+| Graphify, GitNexus, Serena | Experimental code-context adapters with contract tests; not blanket certification of live third-party integrations. |
 | Windows | Primary development and local validation platform. Linux and macOS support need independent acceptance testing. |
 
 I document setup choices and integration limits in [getting started](docs/GETTING_STARTED.md).
