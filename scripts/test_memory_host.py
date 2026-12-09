@@ -843,3 +843,32 @@ class MemoryHostTests(unittest.TestCase):
         self.assertIn(self.last_telemetry["retrieval"]["vector_state"],{"ready","warming"})
         self.wait_index(host)
         self.assertIn("Automobile",self.recall(host)["packet"])
+
+    def test_code_context_provider_dispatches_through_host_and_rejects_unconfigured(self):
+        from scripts.code_context import GraphifyFile
+        from scripts.knowledge_layer import SourceRoot
+        from scripts.native_mcp import NativeMCP
+        src=Path(self.h.config["sessions"][0]["source_root"])
+        code=src/"retry.py"
+        code.write_text("def retry():\n    return True\n",encoding="utf-8")
+        graph=src/"graphify.json"
+        graph.write_text(json.dumps({
+            "nodes":[{"id":"fn:retry","label":"retry","source_file":"retry.py"}],
+            "links":[],
+        }),encoding="utf-8")
+        manifest={"retry.py":hashlib.sha256(code.read_bytes()).hexdigest()}
+        provider=GraphifyFile(SourceRoot(src),"graphify.json",manifest)
+        host=MemoryHost(self.h.binary,self.h.file,self.h.root/"cache",self.fixture.env,
+                        model=SyntheticModel(),code_providers={"chat-0":{"graphify":provider}})
+        self.addCleanup(host.close)
+        mcp=NativeMCP(host,"chat-0")
+        mcp.handle({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})
+        ok=mcp.handle({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                       "params":{"name":"memory","arguments":{"code_context":"retry","provider":"graphify"}}})
+        body=json.loads(ok["result"]["content"][0]["text"])
+        self.assertTrue(body["data_only"])
+        self.assertEqual(body["context"]["status"],"fresh")
+        self.assertEqual(body["context"]["nodes"][0]["label"],"retry")
+        denied=mcp.handle({"jsonrpc":"2.0","id":3,"method":"tools/call",
+                           "params":{"name":"memory","arguments":{"code_context":"retry","provider":"serena"}}})
+        self.assertIn("error",denied)

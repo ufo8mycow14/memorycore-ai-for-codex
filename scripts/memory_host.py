@@ -24,7 +24,8 @@ from scripts.shared_models import SharedModels
 from scripts.verification_jobs import VerificationJobs
 from scripts.resource_limits import InferenceLimits
 from scripts.memory_policy import check_text, read_bounded
-from scripts.knowledge_layer import MAX_SOURCE, SourceRoot, relative_path
+from scripts.knowledge_layer import MAX_SOURCE, SourceRoot, relative_path, canonical
+from scripts.code_context import context_packet
 
 
 def unique_object(pairs):
@@ -986,9 +987,10 @@ class RecallPacketCache:
 
 
 class MemoryHost:
-    def __init__(self,binary,config,cache,environment=None,model=None,resource_policy=None):
+    def __init__(self,binary,config,cache,environment=None,model=None,resource_policy=None,code_providers=None):
         configuration=json.loads(Path(config).read_text(encoding="utf-8"),object_pairs_hook=unique_object)
         self.sessions={s["id"]:s for s in configuration["sessions"]}
+        self.code_providers=dict(code_providers or {})
         reranker_name=(environment or os.environ).get("MEMORYCORE_AI_RERANKER",DEFAULT_RERANKER_NAME)
         embedding_profile=(environment or os.environ).get("MEMORYCORE_AI_EMBEDDING_PROFILE","bge-int8")
         if model is None:
@@ -1318,6 +1320,51 @@ class MemoryHost:
         finally:
             self._interactive_leave(is_write)
 
+    def _dispatch_code_context(self,request,session,outer,args):
+        if not session or request.get("operation")!="call" or not isinstance(outer,dict) or not isinstance(args,dict):
+            return None
+        name=outer.get("name")
+        if name=="memory" and "code_context" in args:
+            if set(args)-{"code_context","provider"} or not isinstance(args.get("code_context"),str) or not isinstance(args.get("provider"),str):
+                return None
+            symbol,provider_name=args["code_context"],args["provider"]
+        elif name=="code_context":
+            if set(args)-{"symbol","provider"} or not isinstance(args.get("symbol"),str) or not isinstance(args.get("provider"),str):
+                return None
+            symbol,provider_name=args["symbol"],args["provider"]
+        else:
+            return None
+        if not session.get("use_memories",True):
+            return None
+        session_map=self.code_providers.get(request.get("session"))
+        provider=(session_map.get(provider_name) if isinstance(session_map,dict) else None) or self.code_providers.get(provider_name)
+        if provider is None or not hasattr(provider,"context"):
+            return None
+        try:
+            packet=context_packet(provider,symbol,max_tokens=700)
+            return {
+                "session":request["session"],
+                "id":request["id"],
+                "result":{
+                    "jsonrpc":"2.0",
+                    "id":request["id"],
+                    "result":{
+                        "content":[{"type":"text","text":canonical(packet)}],
+                        "isError":False,
+                    },
+                },
+            }
+        except Exception:
+            return {
+                "session":request["session"],
+                "id":request["id"],
+                "result":{
+                    "jsonrpc":"2.0",
+                    "id":request["id"],
+                    "error":{"code":-32602,"message":"Request rejected by validation, scope, source freshness or response budget"},
+                },
+            }
+
     def _exchange(self,request):
         if (request.get("operation")=="admin" and isinstance(request.get("arguments"),dict)
                 and request["arguments"].get("action") in ("verify-start","verify-status","verify-forget")):
@@ -1326,6 +1373,9 @@ class MemoryHost:
         session=self.sessions.get(request.get("session"),{})
         outer=request.get("arguments",{})
         args=outer.get("arguments",{}) if isinstance(outer,dict) else {}
+        code_response=self._dispatch_code_context(request,session,outer,args)
+        if code_response is not None:
+            return code_response
         query=None
         if request.get("operation")=="call" and isinstance(args,dict):
             if outer.get("name")=="memory":
