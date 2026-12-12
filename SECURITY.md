@@ -8,11 +8,11 @@ Please use [GitHub private vulnerability reporting](https://github.com/ufo8mycow
 
 I review reports as a community maintainer and cannot promise a fixed response or remediation deadline.
 
-## Known model-build dependency limitation
+## Optional model conversion
 
-As of 13 September 2026, GitHub reports eight security advisories for the optional `onnx==1.19.1` conversion dependency in `scripts/model-build-requirements.txt`, including high-severity model/file-handling issues. I retain that pin for the current reproducible model recipe and checksums. I do not regard this conversion environment as safe for untrusted models or production processing.
+I use `onnx==1.23.2` with `onnxruntime==1.29.0` for the reference MiniLM conversion. The former ONNX 1.19.1 pin was affected by dependency advisories. Rebuild older conversion environments from `scripts/model-build-requirements.txt` before using them. The native Rust CLI does not install or invoke this Python converter.
 
-I keep conversion separate from loading an already provisioned model cache. The reference test environment does not install ONNX. A reviewed upgrade must validate the conversion recipe and resulting model assets as well as dependency versions. I keep the dependency alerts open rather than treating synthetic test results as proof that the advisories are resolved.
+I verify the pinned public inputs before conversion and the output against `scripts/model-assets-lock.json` before publishing a cache. On 12 December 2026 the updated recipe reproduced the existing approved output SHA-256 on Windows x64. Existing verified caches need no conversion. This check does not establish that untrusted models are safe to load.
 
 ## Important boundaries
 
