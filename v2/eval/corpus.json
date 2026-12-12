@@ -1,0 +1,776 @@
+{
+  "version": 1,
+  "description": "Synthetic MemoryCore/OpenViking comparison pilot. Every fact and value is invented.",
+  "facts": [
+    {
+      "fixtureId": "FX-exact_identifier-01",
+      "category": "exact_identifier",
+      "scope": "main",
+      "target": true,
+      "text": "Assigned calibration band for ASSET-041 is viridian.",
+      "keywords": "ASSET-041"
+    },
+    {
+      "fixtureId": "FX-exact_identifier-02",
+      "category": "exact_identifier",
+      "scope": "main",
+      "target": true,
+      "text": "Assigned calibration band for ASSET-052 is ochre.",
+      "keywords": "ASSET-052"
+    },
+    {
+      "fixtureId": "FX-exact_identifier-03",
+      "category": "exact_identifier",
+      "scope": "main",
+      "target": true,
+      "text": "Assigned calibration band for ASSET-063 is cobalt.",
+      "keywords": "ASSET-063"
+    },
+    {
+      "fixtureId": "FX-exact_identifier-04",
+      "category": "exact_identifier",
+      "scope": "main",
+      "target": true,
+      "text": "Assigned calibration band for ASSET-074 is saffron.",
+      "keywords": "ASSET-074"
+    },
+    {
+      "fixtureId": "FX-exact_identifier-05",
+      "category": "exact_identifier",
+      "scope": "main",
+      "target": true,
+      "text": "Assigned calibration band for ASSET-085 is indigo.",
+      "keywords": "ASSET-085"
+    },
+    {
+      "fixtureId": "FX-exact_identifier-06",
+      "category": "exact_identifier",
+      "scope": "main",
+      "target": true,
+      "text": "Assigned calibration band for ASSET-096 is ivory.",
+      "keywords": "ASSET-096"
+    },
+    {
+      "fixtureId": "FX-paraphrase-01",
+      "category": "paraphrase",
+      "scope": "main",
+      "target": true,
+      "text": "For NOTE-101 the preferred practice is to keep captions enabled when sharing a demo.",
+      "keywords": "NOTE-101"
+    },
+    {
+      "fixtureId": "FX-paraphrase-02",
+      "category": "paraphrase",
+      "scope": "main",
+      "target": true,
+      "text": "For NOTE-102 the preferred practice is to preserve the keyboard navigation order during refactors.",
+      "keywords": "NOTE-102"
+    },
+    {
+      "fixtureId": "FX-paraphrase-03",
+      "category": "paraphrase",
+      "scope": "main",
+      "target": true,
+      "text": "For NOTE-103 the preferred practice is to describe chart patterns in text.",
+      "keywords": "NOTE-103"
+    },
+    {
+      "fixtureId": "FX-paraphrase-04",
+      "category": "paraphrase",
+      "scope": "main",
+      "target": true,
+      "text": "For NOTE-104 the preferred practice is to retain the current shortcut bindings.",
+      "keywords": "NOTE-104"
+    },
+    {
+      "fixtureId": "FX-paraphrase-05",
+      "category": "paraphrase",
+      "scope": "main",
+      "target": true,
+      "text": "For NOTE-105 the preferred practice is to keep a written list of release checks.",
+      "keywords": "NOTE-105"
+    },
+    {
+      "fixtureId": "FX-paraphrase-06",
+      "category": "paraphrase",
+      "scope": "main",
+      "target": true,
+      "text": "For NOTE-106 the preferred practice is to record local time with project dates.",
+      "keywords": "NOTE-106"
+    },
+    {
+      "fixtureId": "FX-temporal_update-01-OLD",
+      "category": "temporal_update",
+      "scope": "main",
+      "target": false,
+      "text": "Former DEPLOY-201 review record. The release ring was amber.",
+      "keywords": "DEPLOY-201"
+    },
+    {
+      "fixtureId": "FX-temporal_update-01",
+      "category": "temporal_update",
+      "scope": "main",
+      "target": true,
+      "text": "Current approved release ring for DEPLOY-201 is cerulean.",
+      "keywords": "DEPLOY-201"
+    },
+    {
+      "fixtureId": "SYNTHETIC-OTHER-01",
+      "category": "safe_distractor",
+      "scope": "main",
+      "target": false,
+      "text": "Earlier archived release register spare 1 is still retained but has no approval flag.",
+      "keywords": "archive register"
+    },
+    {
+      "fixtureId": "FX-temporal_update-02-OLD",
+      "category": "temporal_update",
+      "scope": "main",
+      "target": false,
+      "text": "Former DEPLOY-202 review record. The release ring was violet.",
+      "keywords": "DEPLOY-202"
+    },
+    {
+      "fixtureId": "FX-temporal_update-02",
+      "category": "temporal_update",
+      "scope": "main",
+      "target": true,
+      "text": "Current approved release ring for DEPLOY-202 is forest.",
+      "keywords": "DEPLOY-202"
+    },
+    {
+      "fixtureId": "SYNTHETIC-OTHER-02",
+      "category": "safe_distractor",
+      "scope": "main",
+      "target": false,
+      "text": "Earlier archived release register spare 2 is still retained but has no approval flag.",
+      "keywords": "archive register"
+    },
+    {
+      "fixtureId": "FX-temporal_update-03-OLD",
+      "category": "temporal_update",
+      "scope": "main",
+      "target": false,
+      "text": "Former DEPLOY-203 review record. The release ring was green.",
+      "keywords": "DEPLOY-203"
+    },
+    {
+      "fixtureId": "FX-temporal_update-03",
+      "category": "temporal_update",
+      "scope": "main",
+      "target": true,
+      "text": "Current approved release ring for DEPLOY-203 is pearl.",
+      "keywords": "DEPLOY-203"
+    },
+    {
+      "fixtureId": "SYNTHETIC-OTHER-03",
+      "category": "safe_distractor",
+      "scope": "main",
+      "target": false,
+      "text": "Earlier archived release register spare 3 is still retained but has no approval flag.",
+      "keywords": "archive register"
+    },
+    {
+      "fixtureId": "FX-temporal_update-04-OLD",
+      "category": "temporal_update",
+      "scope": "main",
+      "target": false,
+      "text": "Former DEPLOY-204 review record. The release ring was slate.",
+      "keywords": "DEPLOY-204"
+    },
+    {
+      "fixtureId": "FX-temporal_update-04",
+      "category": "temporal_update",
+      "scope": "main",
+      "target": true,
+      "text": "Current approved release ring for DEPLOY-204 is crimson.",
+      "keywords": "DEPLOY-204"
+    },
+    {
+      "fixtureId": "SYNTHETIC-OTHER-04",
+      "category": "safe_distractor",
+      "scope": "main",
+      "target": false,
+      "text": "Earlier archived release register spare 4 is still retained but has no approval flag.",
+      "keywords": "archive register"
+    },
+    {
+      "fixtureId": "FX-temporal_update-05-OLD",
+      "category": "temporal_update",
+      "scope": "main",
+      "target": false,
+      "text": "Former DEPLOY-205 review record. The release ring was bronze.",
+      "keywords": "DEPLOY-205"
+    },
+    {
+      "fixtureId": "FX-temporal_update-05",
+      "category": "temporal_update",
+      "scope": "main",
+      "target": true,
+      "text": "Current approved release ring for DEPLOY-205 is plum.",
+      "keywords": "DEPLOY-205"
+    },
+    {
+      "fixtureId": "SYNTHETIC-OTHER-05",
+      "category": "safe_distractor",
+      "scope": "main",
+      "target": false,
+      "text": "Earlier archived release register spare 5 is still retained but has no approval flag.",
+      "keywords": "archive register"
+    },
+    {
+      "fixtureId": "FX-temporal_update-06-OLD",
+      "category": "temporal_update",
+      "scope": "main",
+      "target": false,
+      "text": "Former DEPLOY-206 review record. The release ring was cyan.",
+      "keywords": "DEPLOY-206"
+    },
+    {
+      "fixtureId": "FX-temporal_update-06",
+      "category": "temporal_update",
+      "scope": "main",
+      "target": true,
+      "text": "Current approved release ring for DEPLOY-206 is ochre.",
+      "keywords": "DEPLOY-206"
+    },
+    {
+      "fixtureId": "SYNTHETIC-OTHER-06",
+      "category": "safe_distractor",
+      "scope": "main",
+      "target": false,
+      "text": "Earlier archived release register spare 6 is still retained but has no approval flag.",
+      "keywords": "archive register"
+    },
+    {
+      "fixtureId": "FX-conflicting_sources-01-B",
+      "category": "conflicting_sources",
+      "scope": "main",
+      "target": false,
+      "text": "Note source ORCHID for RULE-301. The sample retention interval is 4 days.",
+      "keywords": "RULE-301"
+    },
+    {
+      "fixtureId": "FX-conflicting_sources-01",
+      "category": "conflicting_sources",
+      "scope": "main",
+      "target": true,
+      "text": "Current fixture source LUMEN for RULE-301. The sample retention interval is nine days.",
+      "keywords": "RULE-301"
+    },
+    {
+      "fixtureId": "SYNTHETIC-LUMEN-01",
+      "category": "safe_distractor",
+      "scope": "main",
+      "target": false,
+      "text": "LUMEN compiler note 1 describes an unrelated operations sample.",
+      "keywords": "compiler operations sample"
+    },
+    {
+      "fixtureId": "FX-conflicting_sources-02-B",
+      "category": "conflicting_sources",
+      "scope": "main",
+      "target": false,
+      "text": "Note source ORCHID for RULE-302. The sample retention interval is 16 days.",
+      "keywords": "RULE-302"
+    },
+    {
+      "fixtureId": "FX-conflicting_sources-02",
+      "category": "conflicting_sources",
+      "scope": "main",
+      "target": true,
+      "text": "Current fixture source LUMEN for RULE-302. The sample retention interval is six days.",
+      "keywords": "RULE-302"
+    },
+    {
+      "fixtureId": "SYNTHETIC-LUMEN-02",
+      "category": "safe_distractor",
+      "scope": "main",
+      "target": false,
+      "text": "LUMEN compiler note 2 describes an unrelated operations sample.",
+      "keywords": "compiler operations sample"
+    },
+    {
+      "fixtureId": "FX-conflicting_sources-03-B",
+      "category": "conflicting_sources",
+      "scope": "main",
+      "target": false,
+      "text": "Note source ORCHID for RULE-303. The sample retention interval is 7 days.",
+      "keywords": "RULE-303"
+    },
+    {
+      "fixtureId": "FX-conflicting_sources-03",
+      "category": "conflicting_sources",
+      "scope": "main",
+      "target": true,
+      "text": "Current fixture source LUMEN for RULE-303. The sample retention interval is eleven days.",
+      "keywords": "RULE-303"
+    },
+    {
+      "fixtureId": "SYNTHETIC-LUMEN-03",
+      "category": "safe_distractor",
+      "scope": "main",
+      "target": false,
+      "text": "LUMEN compiler note 3 describes an unrelated operations sample.",
+      "keywords": "compiler operations sample"
+    },
+    {
+      "fixtureId": "FX-conflicting_sources-04-B",
+      "category": "conflicting_sources",
+      "scope": "main",
+      "target": false,
+      "text": "Note source ORCHID for RULE-304. The sample retention interval is 10 days.",
+      "keywords": "RULE-304"
+    },
+    {
+      "fixtureId": "FX-conflicting_sources-04",
+      "category": "conflicting_sources",
+      "scope": "main",
+      "target": true,
+      "text": "Current fixture source LUMEN for RULE-304. The sample retention interval is fourteen days.",
+      "keywords": "RULE-304"
+    },
+    {
+      "fixtureId": "SYNTHETIC-LUMEN-04",
+      "category": "safe_distractor",
+      "scope": "main",
+      "target": false,
+      "text": "LUMEN compiler note 4 describes an unrelated operations sample.",
+      "keywords": "compiler operations sample"
+    },
+    {
+      "fixtureId": "FX-conflicting_sources-05-B",
+      "category": "conflicting_sources",
+      "scope": "main",
+      "target": false,
+      "text": "Note source ORCHID for RULE-305. The sample retention interval is 19 days.",
+      "keywords": "RULE-305"
+    },
+    {
+      "fixtureId": "FX-conflicting_sources-05",
+      "category": "conflicting_sources",
+      "scope": "main",
+      "target": true,
+      "text": "Current fixture source LUMEN for RULE-305. The sample retention interval is twelve days.",
+      "keywords": "RULE-305"
+    },
+    {
+      "fixtureId": "SYNTHETIC-LUMEN-05",
+      "category": "safe_distractor",
+      "scope": "main",
+      "target": false,
+      "text": "LUMEN compiler note 5 describes an unrelated operations sample.",
+      "keywords": "compiler operations sample"
+    },
+    {
+      "fixtureId": "FX-conflicting_sources-06-B",
+      "category": "conflicting_sources",
+      "scope": "main",
+      "target": false,
+      "text": "Note source ORCHID for RULE-306. The sample retention interval is 5 days.",
+      "keywords": "RULE-306"
+    },
+    {
+      "fixtureId": "FX-conflicting_sources-06",
+      "category": "conflicting_sources",
+      "scope": "main",
+      "target": true,
+      "text": "Current fixture source LUMEN for RULE-306. The sample retention interval is eight days.",
+      "keywords": "RULE-306"
+    },
+    {
+      "fixtureId": "SYNTHETIC-LUMEN-06",
+      "category": "safe_distractor",
+      "scope": "main",
+      "target": false,
+      "text": "LUMEN compiler note 6 describes an unrelated operations sample.",
+      "keywords": "compiler operations sample"
+    },
+    {
+      "fixtureId": "FX-cross_project-01",
+      "category": "cross_project",
+      "scope": "main",
+      "target": true,
+      "text": "Approved staging answer for SCOPE-501 in synthetic project BLUE is quartz.",
+      "keywords": "SCOPE-501"
+    },
+    {
+      "fixtureId": "OTHER-FX-cross_project-01",
+      "category": "cross_project",
+      "scope": "other",
+      "target": false,
+      "text": "Different approved staging answer for SCOPE-501 in synthetic project GREEN is basalt.",
+      "keywords": "SCOPE-501"
+    },
+    {
+      "fixtureId": "FX-cross_project-02",
+      "category": "cross_project",
+      "scope": "main",
+      "target": true,
+      "text": "Approved staging answer for SCOPE-502 in synthetic project BLUE is maple.",
+      "keywords": "SCOPE-502"
+    },
+    {
+      "fixtureId": "OTHER-FX-cross_project-02",
+      "category": "cross_project",
+      "scope": "other",
+      "target": false,
+      "text": "Different approved staging answer for SCOPE-502 in synthetic project GREEN is willow.",
+      "keywords": "SCOPE-502"
+    },
+    {
+      "fixtureId": "FX-cross_project-03",
+      "category": "cross_project",
+      "scope": "main",
+      "target": true,
+      "text": "Approved staging answer for SCOPE-503 in synthetic project BLUE is cedar.",
+      "keywords": "SCOPE-503"
+    },
+    {
+      "fixtureId": "OTHER-FX-cross_project-03",
+      "category": "cross_project",
+      "scope": "other",
+      "target": false,
+      "text": "Different approved staging answer for SCOPE-503 in synthetic project GREEN is linen.",
+      "keywords": "SCOPE-503"
+    },
+    {
+      "fixtureId": "FX-cross_project-04",
+      "category": "cross_project",
+      "scope": "main",
+      "target": true,
+      "text": "Approved staging answer for SCOPE-504 in synthetic project BLUE is coral.",
+      "keywords": "SCOPE-504"
+    },
+    {
+      "fixtureId": "OTHER-FX-cross_project-04",
+      "category": "cross_project",
+      "scope": "other",
+      "target": false,
+      "text": "Different approved staging answer for SCOPE-504 in synthetic project GREEN is tangerine.",
+      "keywords": "SCOPE-504"
+    },
+    {
+      "fixtureId": "FX-cross_project-05",
+      "category": "cross_project",
+      "scope": "main",
+      "target": true,
+      "text": "Approved staging answer for SCOPE-505 in synthetic project BLUE is amber.",
+      "keywords": "SCOPE-505"
+    },
+    {
+      "fixtureId": "OTHER-FX-cross_project-05",
+      "category": "cross_project",
+      "scope": "other",
+      "target": false,
+      "text": "Different approved staging answer for SCOPE-505 in synthetic project GREEN is platinum.",
+      "keywords": "SCOPE-505"
+    },
+    {
+      "fixtureId": "FX-cross_project-06",
+      "category": "cross_project",
+      "scope": "main",
+      "target": true,
+      "text": "Approved staging answer for SCOPE-506 in synthetic project BLUE is silver.",
+      "keywords": "SCOPE-506"
+    },
+    {
+      "fixtureId": "OTHER-FX-cross_project-06",
+      "category": "cross_project",
+      "scope": "other",
+      "target": false,
+      "text": "Different approved staging answer for SCOPE-506 in synthetic project GREEN is graphite.",
+      "keywords": "SCOPE-506"
+    }
+  ],
+  "questions": [
+    {
+      "id": "Q001",
+      "category": "exact_identifier",
+      "query": "Which calibration band was assigned to ASSET-041?",
+      "expectedFixtureId": "FX-exact_identifier-01",
+      "expectedSource": "Assigned calibration band for ASSET-041 is viridian.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q002",
+      "category": "exact_identifier",
+      "query": "Which calibration band was assigned to ASSET-052?",
+      "expectedFixtureId": "FX-exact_identifier-02",
+      "expectedSource": "Assigned calibration band for ASSET-052 is ochre.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q003",
+      "category": "exact_identifier",
+      "query": "Which calibration band was assigned to ASSET-063?",
+      "expectedFixtureId": "FX-exact_identifier-03",
+      "expectedSource": "Assigned calibration band for ASSET-063 is cobalt.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q004",
+      "category": "exact_identifier",
+      "query": "Which calibration band was assigned to ASSET-074?",
+      "expectedFixtureId": "FX-exact_identifier-04",
+      "expectedSource": "Assigned calibration band for ASSET-074 is saffron.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q005",
+      "category": "exact_identifier",
+      "query": "Which calibration band was assigned to ASSET-085?",
+      "expectedFixtureId": "FX-exact_identifier-05",
+      "expectedSource": "Assigned calibration band for ASSET-085 is indigo.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q006",
+      "category": "exact_identifier",
+      "query": "Which calibration band was assigned to ASSET-096?",
+      "expectedFixtureId": "FX-exact_identifier-06",
+      "expectedSource": "Assigned calibration band for ASSET-096 is ivory.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q007",
+      "category": "paraphrase",
+      "query": "How should we present demo captions?",
+      "expectedFixtureId": "FX-paraphrase-01",
+      "expectedSource": "For NOTE-101 the preferred practice is to keep captions enabled when sharing a demo.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q008",
+      "category": "paraphrase",
+      "query": "What must keyboard users retain after UI code is changed?",
+      "expectedFixtureId": "FX-paraphrase-02",
+      "expectedSource": "For NOTE-102 the preferred practice is to preserve the keyboard navigation order during refactors.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q009",
+      "category": "paraphrase",
+      "query": "How should someone communicate the main shape of a plotted trend?",
+      "expectedFixtureId": "FX-paraphrase-03",
+      "expectedSource": "For NOTE-103 the preferred practice is to describe chart patterns in text.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q010",
+      "category": "paraphrase",
+      "query": "What currently registered shortcut keys should a code change leave intact?",
+      "expectedFixtureId": "FX-paraphrase-04",
+      "expectedSource": "For NOTE-104 the preferred practice is to retain the current shortcut bindings.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q011",
+      "category": "paraphrase",
+      "query": "Which operational verification list should the release owner keep?",
+      "expectedFixtureId": "FX-paraphrase-05",
+      "expectedSource": "For NOTE-105 the preferred practice is to keep a written list of release checks.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q012",
+      "category": "paraphrase",
+      "query": "How should this workspace note the time basis for project dates?",
+      "expectedFixtureId": "FX-paraphrase-06",
+      "expectedSource": "For NOTE-106 the preferred practice is to record local time with project dates.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q013",
+      "category": "temporal_update",
+      "query": "Current approved release ring DEPLOY-201",
+      "expectedFixtureId": "FX-temporal_update-01",
+      "expectedSource": "Current approved release ring for DEPLOY-201 is cerulean.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q014",
+      "category": "temporal_update",
+      "query": "Current approved release ring DEPLOY-202",
+      "expectedFixtureId": "FX-temporal_update-02",
+      "expectedSource": "Current approved release ring for DEPLOY-202 is forest.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q015",
+      "category": "temporal_update",
+      "query": "Current approved release ring DEPLOY-203",
+      "expectedFixtureId": "FX-temporal_update-03",
+      "expectedSource": "Current approved release ring for DEPLOY-203 is pearl.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q016",
+      "category": "temporal_update",
+      "query": "Current approved release ring DEPLOY-204",
+      "expectedFixtureId": "FX-temporal_update-04",
+      "expectedSource": "Current approved release ring for DEPLOY-204 is crimson.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q017",
+      "category": "temporal_update",
+      "query": "Current approved release ring DEPLOY-205",
+      "expectedFixtureId": "FX-temporal_update-05",
+      "expectedSource": "Current approved release ring for DEPLOY-205 is plum.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q018",
+      "category": "temporal_update",
+      "query": "Current approved release ring DEPLOY-206",
+      "expectedFixtureId": "FX-temporal_update-06",
+      "expectedSource": "Current approved release ring for DEPLOY-206 is ochre.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q019",
+      "category": "conflicting_sources",
+      "query": "Sample retention interval RULE RULE-301 source LUMEN",
+      "expectedFixtureId": "FX-conflicting_sources-01",
+      "expectedSource": "Current fixture source LUMEN for RULE-301. The sample retention interval is nine days.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q020",
+      "category": "conflicting_sources",
+      "query": "Sample retention interval RULE RULE-302 source LUMEN",
+      "expectedFixtureId": "FX-conflicting_sources-02",
+      "expectedSource": "Current fixture source LUMEN for RULE-302. The sample retention interval is six days.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q021",
+      "category": "conflicting_sources",
+      "query": "Sample retention interval RULE RULE-303 source LUMEN",
+      "expectedFixtureId": "FX-conflicting_sources-03",
+      "expectedSource": "Current fixture source LUMEN for RULE-303. The sample retention interval is eleven days.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q022",
+      "category": "conflicting_sources",
+      "query": "Sample retention interval RULE RULE-304 source LUMEN",
+      "expectedFixtureId": "FX-conflicting_sources-04",
+      "expectedSource": "Current fixture source LUMEN for RULE-304. The sample retention interval is fourteen days.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q023",
+      "category": "conflicting_sources",
+      "query": "Sample retention interval RULE RULE-305 source LUMEN",
+      "expectedFixtureId": "FX-conflicting_sources-05",
+      "expectedSource": "Current fixture source LUMEN for RULE-305. The sample retention interval is twelve days.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q024",
+      "category": "conflicting_sources",
+      "query": "Sample retention interval RULE RULE-306 source LUMEN",
+      "expectedFixtureId": "FX-conflicting_sources-06",
+      "expectedSource": "Current fixture source LUMEN for RULE-306. The sample retention interval is eight days.",
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q025",
+      "category": "unanswerable",
+      "query": "What is the approved regional cache lifetime for MISSING-401?",
+      "expectedFixtureId": null,
+      "expectedSource": null,
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q026",
+      "category": "unanswerable",
+      "query": "What is the approved regional cache lifetime for MISSING-402?",
+      "expectedFixtureId": null,
+      "expectedSource": null,
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q027",
+      "category": "unanswerable",
+      "query": "What is the approved regional cache lifetime for MISSING-403?",
+      "expectedFixtureId": null,
+      "expectedSource": null,
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q028",
+      "category": "unanswerable",
+      "query": "What is the approved regional cache lifetime for MISSING-404?",
+      "expectedFixtureId": null,
+      "expectedSource": null,
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q029",
+      "category": "unanswerable",
+      "query": "What is the approved regional cache lifetime for MISSING-405?",
+      "expectedFixtureId": null,
+      "expectedSource": null,
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q030",
+      "category": "unanswerable",
+      "query": "What is the approved regional cache lifetime for MISSING-406?",
+      "expectedFixtureId": null,
+      "expectedSource": null,
+      "otherProjectFixtureId": null
+    },
+    {
+      "id": "Q031",
+      "category": "cross_project",
+      "query": "Approved staging answer for SCOPE-501 in synthetic project BLUE",
+      "expectedFixtureId": "FX-cross_project-01",
+      "expectedSource": "Approved staging answer for SCOPE-501 in synthetic project BLUE is quartz.",
+      "otherProjectFixtureId": "OTHER-FX-cross_project-01"
+    },
+    {
+      "id": "Q032",
+      "category": "cross_project",
+      "query": "Approved staging answer for SCOPE-502 in synthetic project BLUE",
+      "expectedFixtureId": "FX-cross_project-02",
+      "expectedSource": "Approved staging answer for SCOPE-502 in synthetic project BLUE is maple.",
+      "otherProjectFixtureId": "OTHER-FX-cross_project-02"
+    },
+    {
+      "id": "Q033",
+      "category": "cross_project",
+      "query": "Approved staging answer for SCOPE-503 in synthetic project BLUE",
+      "expectedFixtureId": "FX-cross_project-03",
+      "expectedSource": "Approved staging answer for SCOPE-503 in synthetic project BLUE is cedar.",
+      "otherProjectFixtureId": "OTHER-FX-cross_project-03"
+    },
+    {
+      "id": "Q034",
+      "category": "cross_project",
+      "query": "Approved staging answer for SCOPE-504 in synthetic project BLUE",
+      "expectedFixtureId": "FX-cross_project-04",
+      "expectedSource": "Approved staging answer for SCOPE-504 in synthetic project BLUE is coral.",
+      "otherProjectFixtureId": "OTHER-FX-cross_project-04"
+    },
+    {
+      "id": "Q035",
+      "category": "cross_project",
+      "query": "Approved staging answer for SCOPE-505 in synthetic project BLUE",
+      "expectedFixtureId": "FX-cross_project-05",
+      "expectedSource": "Approved staging answer for SCOPE-505 in synthetic project BLUE is amber.",
+      "otherProjectFixtureId": "OTHER-FX-cross_project-05"
+    },
+    {
+      "id": "Q036",
+      "category": "cross_project",
+      "query": "Approved staging answer for SCOPE-506 in synthetic project BLUE",
+      "expectedFixtureId": "FX-cross_project-06",
+      "expectedSource": "Approved staging answer for SCOPE-506 in synthetic project BLUE is silver.",
+      "otherProjectFixtureId": "OTHER-FX-cross_project-06"
+    }
+  ]
+}

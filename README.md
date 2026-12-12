@@ -1,5 +1,7 @@
 # MemoryCore Ai - For Codex
 
+> **Active product: MemoryCore 3.0.0.** Use the [Rust CLI guide](v2/README.md) for Windows builds, private project memory, `mc review`, optional stdio MCP and recovery. The `v2/` source path and encrypted storage profile are retained for compatibility. The older Python reference below is not the live runtime.
+
 [![MemoryCore AI architecture for Codex: an assistant sends a question to MemoryCore, which uses local embedding and reranking models, a TurboVec four-bit vector index and a SQLite or SQLCipher vault to return compact context with relevant facts and provenance.](docs/assets/memorycore-architecture.png)](docs/ARCHITECTURE.md)
 
 **Local persistent memory for Codex. Relevant context. Less repeated work.**

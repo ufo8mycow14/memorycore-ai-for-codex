@@ -8,6 +8,8 @@ target-sqlcipher/
 outputs/
 logs/
 vault/
+vaults/
+briefs/
 model-cache/
 .cache/
 .serena/
@@ -18,6 +20,12 @@ host.json
 *.sqlite*
 *.db
 *.db-*
+*.dpapi
+*.mcpack
+*.mcpack.tmp
+*.MIGRATION_INSTRUCTIONS.md
+POST_RESTORE_PLAN.md
+workstation_blueprint.json
 *.jsonl
 *.log
 *.pem
