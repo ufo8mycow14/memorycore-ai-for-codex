@@ -5,3 +5,4 @@
 *.yml text eol=lf
 *.toml text eol=lf
 *.json text eol=lf
+v2/eval/corpus.json -text !eol whitespace=cr-at-eol

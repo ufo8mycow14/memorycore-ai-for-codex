@@ -1,0 +1,60 @@
+name: MemoryCore encrypted Windows CLI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "v2/**"
+      - "rust-broker/vendor/turbovec/**"
+      - ".github/workflows/memorycore-v2.yml"
+  pull_request:
+    paths:
+      - "v2/**"
+      - "rust-broker/vendor/turbovec/**"
+      - ".github/workflows/memorycore-v2.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memorycore-v2-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows x64, Rust 1.100.1
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+
+      - name: Verify OpenSSL Perl prerequisite
+        shell: pwsh
+        run: |
+          perl -MLocale::Maketext::Simple -e "exit 0"
+
+      - name: Check Rust formatting
+        shell: pwsh
+        run: cargo +1.100.1 fmt --manifest-path v2/Cargo.toml -- --check
+
+      - name: Snapshot, build, test, and lint clean source
+        shell: pwsh
+        run: |
+          $receipt = Join-Path $env:RUNNER_TEMP 'memorycore-v2-release-receipt'
+          ./v2/scripts/snapshot-and-validate.ps1 -ReceiptDirectory $receipt
+
+      - name: Preserve release receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: memorycore-v2-release-receipt
+          path: ${{ runner.temp }}/memorycore-v2-release-receipt
+          if-no-files-found: error
+          retention-days: 30

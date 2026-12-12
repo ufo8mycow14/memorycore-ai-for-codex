@@ -1,0 +1,15 @@
+# Workstation data and migration material never belong in a source release.
+/bin/
+/vaults/
+/briefs/
+/models/
+/state/
+/instructions/
+/config.toml
+!/.env.example
+*.dpapi
+*.mcpack
+*.mcpack.tmp
+*.MIGRATION_INSTRUCTIONS.md
+POST_RESTORE_PLAN.md
+workstation_blueprint.json
