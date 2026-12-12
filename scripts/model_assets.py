@@ -6,6 +6,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
+CONVERSION_VERSIONS = {"onnxruntime": "1.29.0", "onnx": "1.23.2"}
+
 
 def verify_assets(directory, expected):
     assets=[]
@@ -59,7 +61,7 @@ def reviewed_model(cache, name, download=False):
 
 def derive_range7(source,destination):
     # Output checksum approval remains mandatory even with matching build tools.
-    for package,version in {"onnxruntime":"1.29.0","onnx":"1.19.1"}.items():
+    for package,version in CONVERSION_VERSIONS.items():
         if importlib.metadata.version(package)!=version:
             raise ValueError("Model build requires pinned model-build-requirements.txt")
     from onnxruntime.quantization import QuantType, quantize_dynamic
