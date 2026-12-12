@@ -11,7 +11,7 @@ pub fn lookup(db: &Database, s: &Session, r: &Request) -> Result<Option<Value>> 
     let Some(recovery) = &r.recovery else {
         return Ok(None);
     };
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     ensure(
         recovery.expires_at > now && recovery.expires_at <= now + 86400,
         "retry window must be in the next 24 hours",

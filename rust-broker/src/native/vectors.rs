@@ -228,7 +228,7 @@ pub fn execute(k: &Knowledge, action: &str, a: &Value) -> Result<Value> {
                 };
                 json!({"configured":true,"model":model,"dimensions":dim,"pending":pending,"quarantined":quarantined,
                     "pending_age_order":"enqueue_sequence",
-                    "oldest_pending_age_ms":oldest.map(|t|(chrono::Utc::now().timestamp_millis()-t).max(0)),
+                    "oldest_pending_age_ms":oldest.map(|t|(jiff::Timestamp::now().as_millisecond()-t).max(0)),
                     "index_budget_bytes":cache_budget()?,"estimated_vector_capacity":vector_capacity(dim,cache_budget()?),
                     "cache":cached_status(k,&model,dim)?})
             }
@@ -264,7 +264,7 @@ pub fn execute(k: &Knowledge, action: &str, a: &Value) -> Result<Value> {
             keys(a, &[], &[])?;
             let (model, dim, _) = configured(k)?.ok_or("vector scope not configured")?;
             let claim = action == "vector-claim";
-            let millis = chrono::Utc::now().timestamp_millis();
+            let millis = jiff::Timestamp::now().as_millisecond();
             let sql = if claim {
                 CLAIM_JOBS_SQL
             } else {
@@ -312,7 +312,7 @@ pub fn execute(k: &Knowledge, action: &str, a: &Value) -> Result<Value> {
             let items = a["items"].as_array().ok_or("items required")?;
             ensure(items.len() <= 8, "release batch bound")?;
             let failed = a["failed"].as_bool().ok_or("failed flag required")?;
-            let millis = chrono::Utc::now().timestamp_millis();
+            let millis = jiff::Timestamp::now().as_millisecond();
             let mut released = 0;
             for item in items {
                 keys(item, &["id", "lease"], &[])?;
@@ -352,7 +352,7 @@ pub fn execute(k: &Knowledge, action: &str, a: &Value) -> Result<Value> {
                         .optional()?;
                 if lease.as_ref().map(|(token, _)| token.as_str()) != item["lease"].as_str()
                     || lease.is_some_and(|(_, expires)| {
-                        expires <= chrono::Utc::now().timestamp_millis()
+                        expires <= jiff::Timestamp::now().as_millisecond()
                     })
                 {
                     stale += 1;
