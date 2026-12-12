@@ -54,6 +54,22 @@ class AssetTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"pinned"):
                 model_assets.derive_range7(Path("unused"),Path("unused-output"))
 
+    def test_conversion_pins_match_installer_and_recipe(self):
+        root = Path(model_assets.__file__).parent
+        lock = json.loads((root / "model-assets-lock.json").read_text(encoding="utf-8"))
+        recipe = lock["models"]["memorycore-ai/minilm-l6-range7"]["recipe"].split("/")
+        for package, requirements in (("onnxruntime", "vector-requirements.txt"),
+                                      ("onnx", "model-build-requirements.txt")):
+            version = model_assets.CONVERSION_VERSIONS[package]
+            lines = (root / requirements).read_text(encoding="utf-8").splitlines()
+            self.assertIn(f"{package}=={version}", lines)
+            self.assertIn(f"{package}-{version}", recipe)
+
+        old_tools = dict(model_assets.CONVERSION_VERSIONS, onnx="1.19.1")
+        with patch.object(model_assets.importlib.metadata, "version", side_effect=old_tools.__getitem__):
+            with self.assertRaisesRegex(ValueError, "pinned"):
+                model_assets.derive_range7(Path("unused"), Path("unused-output"))
+
     def test_failed_conversion_does_not_publish_partial_cache(self):
         with tempfile.TemporaryDirectory() as root:
             lock,directory=self.derived_fixture(root)

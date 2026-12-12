@@ -8,11 +8,11 @@ Please use [GitHub private vulnerability reporting](https://github.com/ufo8mycow
 
 I review reports as a community maintainer and cannot promise a fixed response or remediation deadline.
 
-## Known model-build dependency limitation
+## Optional model conversion
 
-As of 3 December 2026, I have updated the reference test and local model runtime pins (`requirements-test.txt` and `scripts/vector-requirements.txt`) to patched versions of `certifi` (`2026.11.20`), `filelock` (`4.3.2`), `urllib3` (`2.8.0`), `pillow` (`13.0.0`) and `fastembed` (`0.9.1`). GitHub continues to report 12 security advisories for the optional `onnx==1.19.1` conversion dependency in `scripts/model-build-requirements.txt`, including high-severity model/file-handling issues. I retain that pin for the current reproducible model recipe and checksums. I do not regard this conversion environment as safe for untrusted models or production processing.
+I use `onnx==1.23.2` with `onnxruntime==1.29.0` for the reference MiniLM conversion. The former ONNX 1.19.1 pin was affected by dependency advisories. Before provisioning new models, rebuild older conversion environments from `scripts/model-build-requirements.txt`. Loading an already verified cache does not require the converter.
 
-I keep conversion separate from loading an already provisioned model cache. The reference test environment does not install ONNX. A reviewed upgrade must validate the conversion recipe and resulting model assets as well as dependency versions. I keep the dependency alerts open rather than treating synthetic test results as proof that the advisories are resolved.
+I verify the pinned public inputs before conversion and the output against `scripts/model-assets-lock.json` before publishing a cache. On 12 December 2026, the updated recipe reproduced the approved model byte for byte on Windows x64. Existing verified caches need no conversion. This check does not establish that untrusted models are safe to load.
 
 ## Important boundaries
 

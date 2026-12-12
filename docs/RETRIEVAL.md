@@ -25,7 +25,7 @@ I pin upstream revisions and asset hashes in [model-assets-lock.json](../scripts
 
 The indexing projection takes at most 4,096 characters from subject, summary and detail, and the embedding model has a 512-token input limit. I retain the original durable text separately; bounded embedding input can miss information, so a semantic match is not proof of complete understanding.
 
-I provision models explicitly before normal recall. Existing missing or tampered assets are not silently replaced with different weights. Loading an already provisioned cache is separate from conversion tooling, whose known ONNX advisories are documented in [the security policy](../SECURITY.md).
+I provision models explicitly before normal recall. Missing or tampered assets are not silently replaced with different weights. Loading an already provisioned cache is separate from the [optional conversion environment](../SECURITY.md#optional-model-conversion).
 
 Source: [`LocalModel` and `LocalReranker`](../scripts/vector_pipeline.py), [`reviewed_model` and `derive_range7`](../scripts/model_assets.py).
 
