@@ -270,6 +270,7 @@ impl Vault {
                 updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_memories_scope_status ON memories(scope, status, pinned DESC, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_active_memory_pages ON memories(scope, memory_id) WHERE status=0;
             CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
                 memory_id UNINDEXED,
                 subject,
@@ -2935,18 +2936,10 @@ fn load_or_create_protected_key(key_path: &Path, db_path: &Path) -> McResult<Zer
 
 fn read_protected_key_if_present(key_path: &Path) -> McResult<Option<Zeroizing<Vec<u8>>>> {
     match fs::read(key_path) {
-        Ok(blob) => Ok(Some(unprotect_vault_key(&blob)?)),
+        Ok(blob) => Ok(Some(unprotect_local_key(&blob)?)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
-}
-
-fn unprotect_vault_key(blob: &[u8]) -> McResult<Zeroizing<Vec<u8>>> {
-    let plain = unprotect_local_key(blob)?;
-    if plain.len() != 32 {
-        return Err("vault key length invalid".into());
-    }
-    Ok(plain)
 }
 
 struct StagedVaultKey(PathBuf);
@@ -3218,7 +3211,7 @@ mod vault_open_race_tests {
             .unwrap();
         assert_eq!(count, WRITERS as i64);
         let key_blob = fs::read(&vault.key_path).unwrap();
-        assert_eq!(unprotect_vault_key(&key_blob).unwrap().len(), 32);
+        assert_eq!(unprotect_local_key(&key_blob).unwrap().len(), 32);
         drop(vault);
         let _ = fs::remove_dir_all(&dir);
     }

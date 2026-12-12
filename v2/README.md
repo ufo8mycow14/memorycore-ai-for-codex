@@ -1,6 +1,6 @@
-# MemoryCore 3.0.0
+# MemoryCore 3.1.0
 
-MemoryCore is a Windows Rust CLI with a local capture daemon and optional stdio MCP adapter. Its central home is `C:\MemoryCore`. Version **3.0.0** keeps the `v2/` directory, encrypted profile, vault IDs, instruction fences and existing backup formats. No export, restore, second service or new browser account is required.
+MemoryCore is a Windows Rust CLI with a local capture daemon and optional stdio MCP adapter. Its central home is `C:\MemoryCore`. Version **3.1.0** keeps the `v2/` directory, encrypted profile, vault IDs, instruction fences and existing backup formats. No export, restore, second service or new browser account is required.
 
 The parent repository retains the earlier Python/MCP reference implementation. Its experiments and releases do not certify this binary.
 
@@ -11,6 +11,8 @@ From the original project directory, run `mc review`. It opens an existing vault
 ```powershell
 mc review
 mc review --json --check
+mc review --summary --json --check
+mc review --summary --check --require-links
 mc review --html > "$env:TEMP\memorycore-review.html"
 ```
 
@@ -19,6 +21,16 @@ Use PowerShell 7 for UTF-8 redirection. The optional HTML report is self-contain
 The terminal and JSON report cover **active** records in increasing ID order. The default page holds 250 records; `--limit` accepts 1–1000. Pass `--after` the full `next_after` value until it is null. A page uses a database read transaction, not a filesystem snapshot. Each distinct file locator is hashed once per page. Files can change between checks and new rows may be inserted between pages. Re-run from the beginning after edits. Unlinked memories are counted but not verified. A matching hash or visible event is not proof that the claim is true.
 
 ### CLI and MCP contracts
+
+Use `mc review --summary --json` for a **whole-project** result without identifiers, source locations or memory text. Example:
+
+```json
+{"schema_version":1,"checked_at":"2026-12-12T00:00:00+00:00","checked":12,"current":9,"unlinked":2,"needs_review":1}
+```
+
+`checked = current + unlinked + needs_review`. The summary holds one read transaction while it walks all active records in groups of 250. A large review can prolong WAL retention. Files are checked as they are read; changes on disk are not frozen. `--summary` cannot be combined with `--after`, `--limit` or `--html`. Use ordinary paginated review to investigate a non-zero finding count.
+
+`--check` returns 2 if any link needs review, or a paginated report has another page. `--require-links` requires `--check` and additionally returns 2 for any unlinked memory in the result. Empty projects with an existing vault pass. Neither switch mutates data. Automation should require valid JSON and the expected schema before interpreting an exit code.
 
 `mc review --json` emits schema version 1. `checked` equals `current + unlinked + findings.length`. Each finding contains only a full `memory_id` and sorted `states`. Possible states are `verified_unchanged`, `changed`, `unavailable_or_outside_project`, `captured_event_available`, `captured_event_unavailable` and `unsupported_source`. The remaining fields are `checked_at` (UTC), `brief_mode` and `next_after`. Exit 0 means the command completed, 1 means an operational failure, and 2 under `--check` means this page has findings or another page remains. Invalid CLI syntax also exits 2 with a usage error on stderr, not JSON. Accumulate findings across pages; an empty last page does not clear earlier findings.
 
@@ -37,13 +49,21 @@ flowchart LR
     Capture[Visible local transcript rows] --> Worker[Daemon and idle proposals]
     Worker --> Scope
     Scope --> Vault[(SQLCipher vault with DPAPI key)]
-    Vault --> Check[Source checks]
+    Vault --> Check[Indexed pages and batched evidence checks]
     Check --> Live[Brief, list, browse and recall]
     Check --> Review[Read-only review: text, JSON or offline HTML]
+    Check --> Totals[Whole-project counts without identifiers]
     Vault --> Policy{Brief policy}
     Policy -->|Compiled| Brief[Unlinked text and linked IDs only]
     Policy -->|Pointer only| None[No plaintext project brief]
 ```
+
+### 3.1 upgrade notes
+
+- Source review, list and recall fetch evidence for a page rather than issuing a separate evidence query for each record. The next normal writable open adds a partial index for active rows. Read-only review does not migrate the database. A missing or hidden conversation never counts as current.
+- A running MCP session stays bound to its original vault. After a registration change, restart that session before saving or deciding proposals. Brief compilation rejects a stale path or vault binding rather than publishing into another registration.
+- The application clears temporary Windows key buffers after use and rejects decrypted keys of the wrong size. Existing keys are not regenerated or exported.
+- The offline report adds labelled counts, keyboard instructions, distinct findings, expanded command help and stronger boundaries. See [security, load and accessibility checks](ASSURANCE.md).
 
 ### 3.0 upgrade notes
 

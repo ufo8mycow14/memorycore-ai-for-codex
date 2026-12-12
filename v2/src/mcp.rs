@@ -226,6 +226,9 @@ fn dispatch_tool(
         (d, s, None)
     } else {
         let bound_project = default_project.ok_or("MCP project binding is unavailable")?;
+        if matches!(action, "save" | "accept" | "reject") {
+            home.current_registration(&cfg, bound_project)?;
+        }
         let root = PathBuf::from(&bound_project.path);
         if let Some(requested_path) = args.get("p").and_then(Value::as_str) {
             let requested_root = home.resolve_project_root(Path::new(requested_path), &cfg)?;
@@ -465,6 +468,20 @@ mod tests {
         .unwrap();
 
         assert!(output.contains("sample colour"));
+        let unchanged = vault.stats().unwrap().curated_active;
+        for action in ["save", "accept", "reject"] {
+            let problem = dispatch_tool(
+                &home,
+                Some(&entry),
+                &mut engine,
+                &json!({"a":action,"s":"New project","m":"Do not mix scopes"}),
+            )
+            .unwrap_err();
+            assert!(problem.to_string().contains("registration changed"));
+        }
+        assert_eq!(vault.stats().unwrap().curated_active, unchanged);
+        assert!(compile_project_brief(&home, &cfg, &entry).is_err());
+        assert!(!home.brief_path_for_slug(&entry.slug).exists());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

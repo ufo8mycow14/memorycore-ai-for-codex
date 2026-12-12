@@ -104,13 +104,20 @@ pub fn open_aead(key: &[u8; KEY_LEN], aad: &[u8], blob: &[u8]) -> McResult<Zeroi
 /// Protect a 32-byte vault key for storage on this device (Windows current-user DPAPI).
 #[cfg(windows)]
 pub fn protect_local_key(raw: &[u8]) -> McResult<Vec<u8>> {
+    if raw.len() != KEY_LEN {
+        return Err("local vault key must contain exactly 32 bytes".into());
+    }
     dpapi_call(raw, false)
 }
 
 /// Unprotect a 32-byte vault key on this device (Windows current-user DPAPI).
 #[cfg(windows)]
 pub fn unprotect_local_key(blob: &[u8]) -> McResult<Zeroizing<Vec<u8>>> {
-    Ok(Zeroizing::new(dpapi_call(blob, true)?))
+    let raw = Zeroizing::new(dpapi_call(blob, true)?);
+    if raw.len() != KEY_LEN {
+        return Err("invalid local vault key length".into());
+    }
+    Ok(raw)
 }
 
 #[cfg(not(windows))]
@@ -127,6 +134,7 @@ pub fn unprotect_local_key(_blob: &[u8]) -> McResult<Zeroizing<Vec<u8>>> {
 fn dpapi_call(input: &[u8], decrypt: bool) -> McResult<Vec<u8>> {
     use std::ffi::c_void;
     use std::ptr;
+    use zeroize::Zeroize;
 
     #[repr(C)]
     struct DataBlob {
@@ -161,7 +169,7 @@ fn dpapi_call(input: &[u8], decrypt: bool) -> McResult<Vec<u8>> {
         fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
     }
 
-    let mut in_buf = input.to_vec();
+    let mut in_buf = Zeroizing::new(input.to_vec());
     let in_blob = DataBlob {
         cb_data: u32::try_from(in_buf.len()).map_err(|_| "dpapi input too large")?,
         pb_data: in_buf.as_mut_ptr(),
@@ -203,8 +211,9 @@ fn dpapi_call(input: &[u8], decrypt: bool) -> McResult<Vec<u8>> {
         .into());
     }
     let result = unsafe {
-        let slice = std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize);
+        let slice = std::slice::from_raw_parts_mut(out_blob.pb_data, out_blob.cb_data as usize);
         let owned = slice.to_vec();
+        slice.zeroize();
         LocalFree(out_blob.pb_data as *mut c_void);
         owned
     };
@@ -380,6 +389,18 @@ mod tests {
         let blob = protect_local_key(raw.as_slice()).unwrap();
         let plain = unprotect_local_key(&blob).unwrap();
         assert_eq!(plain.as_slice(), raw.as_slice());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_key_rejects_incorrect_sizes_and_invalid_blobs() {
+        for size in [1, KEY_LEN - 1, KEY_LEN + 1] {
+            let invalid = vec![0; size];
+            assert!(protect_local_key(&invalid).is_err());
+            let blob = dpapi_call(&invalid, false).unwrap();
+            assert!(unprotect_local_key(&blob).is_err());
+        }
+        assert!(unprotect_local_key(b"not a protected key").is_err());
     }
 
     #[cfg(not(windows))]
