@@ -61,6 +61,14 @@ struct ReviewArgs {
     html: bool,
     #[arg(long, help = "Exit 2 for source issues or a remaining page")]
     check: bool,
+    #[arg(long, conflicts_with_all = ["html", "after", "limit"], help = "Check the whole project and return totals without record IDs")]
+    summary: bool,
+    #[arg(
+        long,
+        requires = "check",
+        help = "Also exit 2 for memories without a source"
+    )]
+    require_links: bool,
     #[arg(long, help = "Continue after the previous page's next_after ID")]
     after: Option<String>,
     #[arg(short, long, default_value_t = PAGE_SIZE, value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_PAGE_SIZE)))]
@@ -74,20 +82,33 @@ impl ReviewArgs {
             Some(path) => path,
             None => std::env::current_dir()?,
         };
-        let report = Review::scan(home, &project, self.after.as_deref(), self.limit)?;
-        let output = if self.json {
-            serde_json::to_string_pretty(&report)?
-        } else if self.html {
-            report.html()?
+        let (output, attention, unlinked) = if self.summary {
+            let report = memorycore::review::ReviewSummary::scan(home, &project)?;
+            let output = if self.json {
+                serde_json::to_string_pretty(&report)?
+            } else {
+                report.text()
+            };
+            (output, report.needs_review != 0, report.unlinked)
         } else {
-            report.text()
+            let report = Review::scan(home, &project, self.after.as_deref(), self.limit)?;
+            let output = if self.json {
+                serde_json::to_string_pretty(&report)?
+            } else if self.html {
+                report.html()?
+            } else {
+                report.text()
+            };
+            (output, report.needs_attention(), report.unlinked)
         };
         writeln!(std::io::stdout().lock(), "{}", output.trim_end())?;
-        Ok(if self.check && report.needs_attention() {
-            std::process::ExitCode::from(2)
-        } else {
-            std::process::ExitCode::SUCCESS
-        })
+        Ok(
+            if self.check && (attention || (self.require_links && unlinked != 0)) {
+                std::process::ExitCode::from(2)
+            } else {
+                std::process::ExitCode::SUCCESS
+            },
+        )
     }
 }
 

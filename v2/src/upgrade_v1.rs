@@ -109,9 +109,6 @@ pub fn import_from_v1(home: &Home, v1_dir: &Path) -> McResult<UpgradeV1Report> {
         let Ok(raw_key) = unprotect_local_key(&blob) else {
             continue;
         };
-        if raw_key.len() != 32 {
-            continue;
-        }
         let Ok(rows) = read_v1_active_memories(&db_path, &raw_key, v1_scope) else {
             continue;
         };

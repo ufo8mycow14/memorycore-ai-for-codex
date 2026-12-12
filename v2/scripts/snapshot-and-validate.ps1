@@ -53,12 +53,15 @@ $sourcePaths = @(
     'v2/.env.example',
     'v2/src/review.css',
     'v2/README.md',
+    'v2/ASSURANCE.md',
     'LICENSE',
     'THIRD_PARTY_NOTICES.md',
     '.github/workflows/memorycore-v2.yml',
     'v2/eval/README.md',
     'v2/eval/corpus.json',
     'v2/eval/pilot.mjs',
+    'v2/eval/review.cjs',
+    'v2/eval/stress.cjs',
     'v2/scripts/snapshot-and-validate.ps1'
 )
 

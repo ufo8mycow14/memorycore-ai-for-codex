@@ -5,9 +5,9 @@ use crate::{McResult, utc_now};
 use rusqlite::params;
 use serde::Serialize;
 use std::fmt::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-pub const PAGE_SIZE: u32 = 250;
+pub use crate::evidence::SOURCE_PAGE_SIZE as PAGE_SIZE;
 pub const MAX_PAGE_SIZE: u32 = 1000;
 
 #[derive(Debug, Serialize)]
@@ -28,8 +28,138 @@ pub struct Review {
     brief_mode: BriefMode,
 }
 
+#[derive(Debug, Serialize)]
+pub struct ReviewSummary {
+    pub schema_version: u8,
+    pub checked_at: String,
+    pub checked: usize,
+    pub current: usize,
+    pub unlinked: usize,
+    pub needs_review: usize,
+}
+
+struct ReviewSession {
+    root: PathBuf,
+    vault: Vault,
+    brief_mode: BriefMode,
+}
+
 fn valid_id(value: &str) -> bool {
     value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+impl ReviewSession {
+    fn open(home: &Home, project: &Path) -> McResult<Self> {
+        let config = home.load_config()?;
+        let root = home.resolve_project_root(project, &config)?;
+        let project_key = normalize_path_key(&root);
+        let entry = config
+            .projects
+            .values()
+            .find(|entry| normalize_path_key(Path::new(&entry.path)) == project_key)
+            .ok_or("no registered project here; select an existing project with --project")?;
+        let (directory, scope) = home.vault_dir_for_entry(entry);
+        if !directory.try_exists()? {
+            return Err("no existing project vault to review; no files were created".into());
+        }
+        Ok(Self {
+            vault: Vault::open_read_only(directory, scope)?,
+            brief_mode: Home::effective_brief_mode(&root, &config, entry.brief_mode, None),
+            root,
+        })
+    }
+
+    fn page(&self, after: Option<&str>, limit: u32) -> McResult<Review> {
+        let mut review = Review {
+            schema_version: 1,
+            checked_at: utc_now(),
+            checked: 0,
+            current: 0,
+            unlinked: 0,
+            findings: Vec::new(),
+            next_after: None,
+            brief_mode: self.brief_mode,
+        };
+        let mut ids = self
+            .vault
+            .conn
+            .prepare_cached(
+                "SELECT memory_id FROM memories WHERE scope=? AND status=0 AND memory_id>?
+             ORDER BY memory_id LIMIT ?",
+            )?
+            .query_map(
+                params![
+                    self.vault.scope,
+                    after.unwrap_or_default().to_ascii_lowercase(),
+                    limit + 1
+                ],
+                |row| row.get::<_, String>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if ids
+            .iter()
+            .any(|id| !valid_id(id) || id.bytes().any(|byte| byte.is_ascii_uppercase()))
+        {
+            return Err("project contains an invalid memory identifier".into());
+        }
+        if ids.len() > limit as usize {
+            ids.pop();
+            review.next_after = ids.last().cloned();
+        }
+        review.checked = ids.len();
+        let mut checks = SourceChecker::new(&self.vault, &self.root).check_page(&ids)?;
+        for memory_id in ids {
+            let Some(check) = checks.remove(&memory_id) else {
+                review.unlinked += 1;
+                continue;
+            };
+            if check.needs_review {
+                review.findings.push(Finding {
+                    memory_id,
+                    states: check.states.into_iter().collect(),
+                });
+            } else {
+                review.current += 1;
+            }
+        }
+        Ok(review)
+    }
+}
+
+impl ReviewSummary {
+    pub fn scan(home: &Home, project: &Path) -> McResult<Self> {
+        let session = ReviewSession::open(home, project)?;
+        let transaction = session.vault.conn.unchecked_transaction()?;
+        let mut total = Self {
+            schema_version: 1,
+            checked_at: utc_now(),
+            checked: 0,
+            current: 0,
+            unlinked: 0,
+            needs_review: 0,
+        };
+        let mut after = None;
+        loop {
+            let page = session.page(after.as_deref(), PAGE_SIZE)?;
+            total.checked += page.checked;
+            total.current += page.current;
+            total.unlinked += page.unlinked;
+            total.needs_review += page.findings.len();
+            after = page.next_after;
+            if after.is_none() {
+                break;
+            }
+        }
+        transaction.commit()?;
+        Ok(total)
+    }
+
+    pub fn text(&self) -> String {
+        format!(
+            "Project source review  |  {}\n{} checked   {} current   {} unlinked   {} need review\n",
+            self.checked_at, self.checked, self.current, self.unlinked, self.needs_review
+        )
+    }
 }
 
 impl Review {
@@ -40,66 +170,9 @@ impl Review {
         if after.is_some_and(|value| !valid_id(value)) {
             return Err("use the full 32-digit hexadecimal next_after cursor".into());
         }
-        let config = home.load_config()?;
-        let root = home.resolve_project_root(project, &config)?;
-        let project_key = normalize_path_key(&root);
-        let entry = config
-            .projects
-            .values()
-            .find(|entry| normalize_path_key(Path::new(&entry.path)) == project_key)
-            .ok_or("no registered project here; select an existing project with --project")?;
-        let (directory, scope) = home.vault_dir_for_entry(entry);
-        let mut review = Self {
-            schema_version: 1,
-            checked_at: utc_now(),
-            checked: 0,
-            current: 0,
-            unlinked: 0,
-            findings: Vec::new(),
-            next_after: None,
-            brief_mode: Home::effective_brief_mode(&root, &config, entry.brief_mode, None),
-        };
-        if !directory.try_exists()? {
-            return Err("no existing project vault to review; no files were created".into());
-        }
-        let vault = Vault::open_read_only(directory, scope)?;
-        let transaction = vault.conn.unchecked_transaction()?;
-        let mut ids = transaction
-            .prepare(
-                "SELECT memory_id FROM memories WHERE scope=? AND status=0 AND memory_id>?
-             ORDER BY memory_id LIMIT ?",
-            )?
-            .query_map(
-                params![
-                    vault.scope,
-                    after.unwrap_or_default().to_ascii_lowercase(),
-                    limit + 1
-                ],
-                |row| row.get::<_, String>(0),
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        if ids.iter().any(|id| !valid_id(id)) {
-            return Err("project contains an invalid memory identifier".into());
-        }
-        if ids.len() > limit as usize {
-            ids.pop();
-            review.next_after = ids.last().cloned();
-        }
-        review.checked = ids.len();
-        let mut checker = SourceChecker::new(&vault, &root);
-        for memory_id in ids {
-            let check = checker.check(&memory_id)?;
-            if check.states.is_empty() {
-                review.unlinked += 1;
-            } else if check.needs_review {
-                review.findings.push(Finding {
-                    memory_id,
-                    states: check.states.into_iter().collect(),
-                });
-            } else {
-                review.current += 1;
-            }
-        }
+        let session = ReviewSession::open(home, project)?;
+        let transaction = session.vault.conn.unchecked_transaction()?;
+        let review = session.page(after, limit)?;
         transaction.commit()?;
         Ok(review)
     }
@@ -159,7 +232,8 @@ impl Review {
 <main class="wrap">
 <p class="kicker">Project memory</p>
 <h1>Source review</h1>
-<p class="stamp">Checked <time datetime="{}">{}</time> · {} active records on this page</p>
+<p class="stamp">Checked <time datetime="{}">{}</time></p>
+<h2 class="total">Active records on this page: {}</h2>
 <dl class="counts">
 <div class="issue"><dt>Needs review</dt><dd>{}</dd></div>
 <div class="good"><dt>Current</dt><dd>{}</dd></div>
@@ -171,19 +245,19 @@ impl Review {
             self.checked_at,
             self.checked_at
                 .parse::<jiff::Timestamp>()?
-                .strftime("%d %b %Y at %H:%M UTC"),
+                .strftime("%d %B %Y at %H:%M Coordinated Universal Time"),
             self.checked,
             self.findings.len(),
             self.current,
             self.unlinked
         );
         if self.checked == 0 {
-            page.push_str("<p>No active memories on this page.</p>");
+            page.push_str("<p>No active memories on this page.</p><p>Save a memory with a source file to check it here.</p>");
         } else if self.findings.is_empty() {
-            page.push_str("<p>No linked sources need review on this page. Unlinked records have not been verified.</p>");
+            page.push_str("<p>No linked sources need review on this page. We could not check records without a link.</p>");
         } else {
-            page.push_str("<p>Expand a record to see what changed and how to check it.</p>");
-            for finding in &self.findings {
+            page.push_str("<p>Open a record to see what changed and how to check it. With a keyboard, use Tab, then Enter or Space.</p>");
+            for (index, finding) in self.findings.iter().enumerate() {
                 let label = if finding.states.contains(&"changed") {
                     "File changed"
                 } else if finding.states.contains(&"captured_event_unavailable") {
@@ -193,14 +267,13 @@ impl Review {
                 };
                 write!(
                     page,
-                    r#"<details><summary><strong>{label}</strong> <code>M:{}</code></summary><div class="body">"#,
+                    r#"<details><summary><strong>{}. {label}</strong> <code>M:{}</code></summary><div class="body">"#,
+                    index + 1,
                     &finding.memory_id[..8]
                 )?;
                 for state in &finding.states {
                     let description = match *state {
-                        "changed" => {
-                            "The file no longer matches the fingerprint saved with this memory."
-                        }
+                        "changed" => "The file has changed since you linked it to this memory.",
                         "unavailable_or_outside_project" => {
                             "The file could not be read within this project. Check its location and permissions."
                         }
@@ -208,14 +281,14 @@ impl Review {
                             "The linked conversation turn is missing, hidden or excluded."
                         }
                         "captured_event_available" => "The linked conversation turn is available.",
-                        "verified_unchanged" => "The linked file matches the saved fingerprint.",
+                        "verified_unchanged" => "The linked file has not changed.",
                         _ => "The source type is not supported by this release.",
                     };
                     write!(page, "<p>{description}</p>")?;
                 }
                 write!(
                     page,
-                    r#"<p>In the original project directory, run:</p><code class="command">mc inspect M:{}</code></div></details>"#,
+                    r#"<p>To see the memory, open a terminal in the original project folder and run:</p><code class="command">mc inspect M:{}</code></div></details>"#,
                     finding.memory_id
                 )?;
             }
@@ -223,17 +296,63 @@ impl Review {
         if let Some(cursor) = &self.next_after {
             write!(
                 page,
-                r#"<section class="more"><h3>More records to check</h3><p>This page is not the end of the review. Continue in the original project:</p><code class="command">mc review --after {cursor}</code></section>"#
+                r#"<section class="more"><h3>More records to check</h3><p>For the next page, run this command in the original project folder:</p><code class="command">mc review --after {cursor}</code></section>"#
             )?;
         }
         page.push_str(r#"</section>
 <aside aria-labelledby="guide"><h2 id="guide">Reading the results</h2>
-<p><strong>Needs review</strong> means at least one link changed or could not be checked. Compare the original source before using the memory.</p>
-<p><strong>Current</strong> means linked files match their saved fingerprints or linked turns are visible. It does not prove the memory is true.</p>
-<p><strong>Unlinked</strong> means there is no saved source to check.</p></aside>
+<p><strong>Needs review</strong> means a source changed or we could not check it. Read the original before using the memory.</p>
+<p><strong>Current</strong> means the linked files are unchanged or the chat messages are still visible. The memory may still be wrong.</p>
+<p><strong>Unlinked</strong> means there is no saved source to check.</p>
+<h3>Reading a command</h3>
+<p><code>mc</code> starts MemoryCore. <code>M:</code> marks a memory number. The command uses the full number, not the short form in the heading.</p></aside>
 </div></main>
-<footer class="wrap">Point-in-time report. Run <code>mc review</code> for a fresh check. Keep these record IDs private.</footer>
+<footer class="wrap">Keep this report private. It does not update itself. Run <code>mc review --summary</code> to check all records again.</footer>
 </body></html>"#);
         Ok(page)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{env, fs};
+
+    #[test]
+    fn whole_review_includes_last_partial_page_and_excludes_forgotten_rows() {
+        let fixture = env::temp_dir().join(format!("mc-review-pages-{}", uuid::Uuid::new_v4()));
+        let project = fixture.join("sample");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("AGENTS.md"), "Synthetic project").unwrap();
+        let home = Home::open(fixture.join("store")).unwrap();
+        let mut config = home.load_config().unwrap();
+        let root = home.resolve_project_root(&project, &config).unwrap();
+        let entry = home
+            .ensure_project_registered(&mut config, &root, None)
+            .unwrap();
+        let (directory, scope) = home.vault_dir_for_entry(&entry);
+        let vault = Vault::open(directory, scope).unwrap();
+        assert_eq!(ReviewSummary::scan(&home, &project).unwrap().checked, 0);
+        vault.conn.execute(
+            "WITH RECURSIVE sequence(num) AS (VALUES(1) UNION ALL SELECT num+1 FROM sequence WHERE num<?1)
+             INSERT INTO memories(memory_id,scope,kind,subject,summary,created_at,updated_at,status)
+             SELECT printf('%032x',num),?2,'semantic','Private subject','Private text','2026','2026',num=?1 FROM sequence",
+            rusqlite::params![PAGE_SIZE + 2, vault.scope],
+        ).unwrap();
+        for number in [1, PAGE_SIZE + 1, PAGE_SIZE + 2] {
+            vault.conn.execute(
+                "INSERT INTO memory_evidence(scope,memory_id,source_type,locator,created_at) VALUES(?,?,'local_file','missing.txt','2026')",
+                rusqlite::params![vault.scope, format!("{number:032x}")],
+            ).unwrap();
+        }
+        let page = Review::scan(&home, &project, None, PAGE_SIZE).unwrap();
+        assert_eq!(page.findings.len(), 1);
+        let summary = ReviewSummary::scan(&home, &project).unwrap();
+        assert_eq!(summary.checked, PAGE_SIZE as usize + 1);
+        assert_eq!(summary.needs_review, 2);
+        assert_eq!(summary.unlinked, PAGE_SIZE as usize - 1);
+        assert!(!summary.text().contains("Private"));
+        drop(vault);
+        fs::remove_dir_all(fixture).unwrap();
     }
 }

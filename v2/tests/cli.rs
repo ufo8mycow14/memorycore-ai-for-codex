@@ -81,6 +81,23 @@ fn review_is_private_scoped_paginated_and_read_only() {
     assert_eq!(report["current"], 1);
     assert_eq!(report["unlinked"], 1);
     assert_eq!(report["schema_version"], 1);
+    assert!(run(&["--summary", "--check"]).status.success());
+    for args in [
+        vec!["--summary", "--html"],
+        vec!["--summary", "--limit", "1"],
+        vec!["--summary", "--after", "00000000000000000000000000000000"],
+        vec!["--require-links"],
+    ] {
+        let rejected = run(&args);
+        assert!(!rejected.status.success());
+        assert!(rejected.stdout.is_empty());
+    }
+    for args in [
+        vec!["--check", "--require-links"],
+        vec!["--summary", "--check", "--require-links"],
+    ] {
+        assert_eq!(run(&args).status.code(), Some(2));
+    }
     let first = run(&["--json", "--check", "--limit", "1"]);
     assert_eq!(first.status.code(), Some(2));
     let page: Value = serde_json::from_slice(&first.stdout).unwrap();
@@ -103,6 +120,15 @@ fn review_is_private_scoped_paginated_and_read_only() {
         serde_json::json!(["changed"])
     );
     let id = report["findings"][0]["memory_id"].as_str().unwrap();
+    let totals = run(&["--summary", "--check", "--json"]);
+    assert_eq!(totals.status.code(), Some(2));
+    let counts: Value = serde_json::from_slice(&totals.stdout).unwrap();
+    assert_eq!(counts["checked"], 2);
+    assert_eq!(counts["needs_review"], 1);
+    assert_eq!(counts["unlinked"], 1);
+    assert_eq!(counts["current"], 0);
+    assert_eq!(counts.as_object().unwrap().len(), 6);
+    assert!(!counts.to_string().contains(id));
     let text = mc(&home, &project, &["review"]);
     assert!(text.contains(&format!("mc inspect M:{id}")));
     let html = mc(&home, &project, &["review", "--html"]);
@@ -137,6 +163,7 @@ fn review_is_private_scoped_paginated_and_read_only() {
     assert_eq!(denied.status.code(), Some(1));
     assert!(denied.stdout.is_empty());
     assert!(String::from_utf8_lossy(&denied.stderr).contains("pointer-only"));
+    assert!(run(&["--summary", "--json", "--check"]).status.success());
     assert!(run(&["--check"]).status.success());
     fs::remove_dir_all(fixture).unwrap();
 }

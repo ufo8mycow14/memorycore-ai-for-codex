@@ -72,16 +72,7 @@ pub fn compile_project_brief(
 fn compile_project_brief_locked(home: &Home, proj: &ProjectEntry) -> McResult<BriefCompileOutcome> {
     let latest_cfg = home.load_config()?;
     let brief_path = home.brief_path_for_slug(&proj.slug);
-    let current_mode = latest_cfg
-        .projects
-        .values()
-        .find(|entry| {
-            (!entry.vault_id.is_empty() && entry.vault_id == proj.vault_id)
-                || crate::home::normalize_path_key(PathBuf::from(&entry.path).as_path())
-                    == crate::home::normalize_path_key(PathBuf::from(&proj.path).as_path())
-        })
-        .map(|entry| entry.brief_mode)
-        .unwrap_or(BriefMode::Compiled);
+    let current_mode = home.current_registration(&latest_cfg, proj)?.brief_mode;
     let effective_mode = Home::effective_brief_mode(
         PathBuf::from(&proj.path).as_path(),
         &latest_cfg,

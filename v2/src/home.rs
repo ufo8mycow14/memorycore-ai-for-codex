@@ -285,6 +285,21 @@ impl Home {
         (self.vaults_dir().join(&id), scope)
     }
 
+    pub(crate) fn current_registration<'config>(
+        &self,
+        cfg: &'config Config,
+        bound: &ProjectEntry,
+    ) -> McResult<&'config ProjectEntry> {
+        cfg.projects
+            .get(&bound.slug)
+            .filter(|current| {
+                normalize_path_key(Path::new(&current.path))
+                    == normalize_path_key(Path::new(&bound.path))
+                    && self.vault_dir_for_entry(current) == self.vault_dir_for_entry(bound)
+            })
+            .ok_or_else(|| "project registration changed; reopen the project before writing".into())
+    }
+
     pub fn prefs_vault_dir(&self) -> (PathBuf, String) {
         let id = "user_preferences".to_owned();
         (

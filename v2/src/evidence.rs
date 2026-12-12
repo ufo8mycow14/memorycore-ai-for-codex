@@ -12,6 +12,7 @@ use std::path::{Component, Path, PathBuf};
 
 const MAX_PREVIEW_BYTES: u64 = 64 * 1024;
 const MAX_PREVIEW_TEXT_BYTES: usize = 1600;
+pub const SOURCE_PAGE_SIZE: u32 = 250;
 
 fn preview_is_sensitive_filename(path: &Path) -> bool {
     let name = path
@@ -142,47 +143,58 @@ impl<'scope> SourceChecker<'scope> {
         }
     }
 
-    pub fn check(&mut self, memory_id: &str) -> McResult<SourceCheck> {
-        let mut stmt = self.vault.conn.prepare_cached(
-            "SELECT source_type, locator, expected_sha256, captured_event_id
-             FROM memory_evidence WHERE scope=? AND memory_id=?",
-        )?;
-        let mut links = stmt.query(params![self.vault.scope, memory_id])?;
-        let mut check = SourceCheck::default();
-        while let Some(link) = links.next()? {
-            let source_type: String = link.get(0)?;
-            let state = match source_type.as_str() {
-                "local_file" => {
-                    let locator: String = link.get(1)?;
-                    let expected: Option<String> = link.get(2)?;
-                    let actual = self.file_hashes.entry(locator).or_insert_with_key(|path| {
-                        local_file(self.root, path).ok().map(|(_, hash)| hash)
-                    });
-                    match actual {
-                        None => "unavailable_or_outside_project",
-                        Some(hash) if Some(hash.as_str()) == expected.as_deref() => {
-                            "verified_unchanged"
-                        }
-                        Some(_) => "changed",
-                    }
-                }
-                "captured_event" => {
-                    let event_id: Option<String> = link.get(3)?;
-                    if let Some(id) = event_id
-                        && self.vault.captured_event_status(&id)?.is_some()
-                    {
-                        "captured_event_available"
-                    } else {
-                        "captured_event_unavailable"
-                    }
-                }
-                _ => "unsupported_source",
-            };
-            check.needs_review |=
-                !matches!(state, "verified_unchanged" | "captured_event_available");
-            check.states.insert(state);
+    pub fn check_page(
+        &mut self,
+        ids: &[impl AsRef<str> + Serialize],
+    ) -> McResult<HashMap<String, SourceCheck>> {
+        let mut checks = HashMap::new();
+        if ids.is_empty() {
+            return Ok(checks);
         }
-        Ok(check)
+        let mut stmt = self.vault.conn.prepare_cached(
+            "SELECT source_type, locator, expected_sha256, captured_event_id, memory_id
+             FROM memory_evidence WHERE scope=? AND memory_id IN (SELECT value FROM json_each(?))",
+        )?;
+        let mut links = stmt.query(params![self.vault.scope, serde_json::to_string(ids)?])?;
+        while let Some(link) = links.next()? {
+            let memory_id: String = link.get(4)?;
+            self.check_link(link, checks.entry(memory_id).or_default())?;
+        }
+        Ok(checks)
+    }
+
+    fn check_link(&mut self, link: &rusqlite::Row<'_>, check: &mut SourceCheck) -> McResult<()> {
+        let source_type: String = link.get(0)?;
+        let state = match source_type.as_str() {
+            "local_file" => {
+                let locator: String = link.get(1)?;
+                let expected: Option<String> = link.get(2)?;
+                let actual = self.file_hashes.entry(locator).or_insert_with_key(|path| {
+                    local_file(self.root, path).ok().map(|(_, hash)| hash)
+                });
+                match actual {
+                    None => "unavailable_or_outside_project",
+                    Some(hash) if Some(hash.as_str()) == expected.as_deref() => {
+                        "verified_unchanged"
+                    }
+                    Some(_) => "changed",
+                }
+            }
+            "captured_event" => {
+                let event_id: Option<String> = link.get(3)?;
+                if let Some(id) = event_id
+                    && self.vault.captured_event_status(&id)?.is_some()
+                {
+                    "captured_event_available"
+                } else {
+                    "captured_event_unavailable"
+                }
+            }
+            _ => "unsupported_source",
+        };
+        check.needs_review |= !matches!(state, "verified_unchanged" | "captured_event_available");
+        check.states.insert(state);
+        Ok(())
     }
 }
 
@@ -512,22 +524,27 @@ impl Vault {
         project_root: &Path,
     ) -> McResult<HashMap<String, String>> {
         let mut statuses = HashMap::new();
-        let mut checker = SourceChecker::new(self, project_root);
-        for memory in memories {
-            let check = checker.check(&memory.memory_id)?;
-            if check.states.is_empty() {
-                continue;
+        for page in memories.chunks_mut(SOURCE_PAGE_SIZE as usize) {
+            let ids: Vec<_> = page
+                .iter()
+                .map(|memory| memory.memory_id.as_str())
+                .collect();
+            let checks = SourceChecker::new(self, project_root).check_page(&ids)?;
+            for memory in page {
+                let Some(check) = checks.get(&memory.memory_id) else {
+                    continue;
+                };
+                let state = check.states.iter().copied().collect::<Vec<_>>().join(", ");
+                if check.needs_review {
+                    memory.subject = "Memory requires source review".to_owned();
+                    memory.summary = format!(
+                        "Linked source evidence is stale or unavailable ({state}). The prior subject and summary are withheld. Run `mc inspect M:{}` to check the source.",
+                        memory.memory_id
+                    );
+                    memory.keywords.clear();
+                }
+                statuses.insert(memory.memory_id.clone(), state);
             }
-            let state = check.states.into_iter().collect::<Vec<_>>().join(", ");
-            if check.needs_review {
-                memory.subject = "Memory requires source review".to_owned();
-                memory.summary = format!(
-                    "Linked source evidence is stale or unavailable ({state}). The prior subject and summary are withheld. Run `mc inspect M:{}` to check the source.",
-                    memory.memory_id
-                );
-                memory.keywords.clear();
-            }
-            statuses.insert(memory.memory_id.clone(), state);
         }
         Ok(statuses)
     }
@@ -669,21 +686,16 @@ impl Vault {
     }
 
     fn captured_event_status(&self, event_id: &str) -> McResult<Option<()>> {
-        let row: Option<(String, String)> = self
-            .conn
+        Ok(self.conn.prepare_cached(
+                "SELECT 1 FROM capture_events event
+                 LEFT JOIN chat_policy policy ON policy.client=event.client AND policy.chat_id=event.chat_id
+                 WHERE event.event_id=? AND event.visible=1 AND COALESCE(policy.excluded,0)=0",
+            )?
             .query_row(
-                "SELECT client,chat_id FROM capture_events WHERE event_id=? AND visible=1",
                 [event_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |_| Ok(()),
             )
-            .optional()?;
-        let Some((client, chat_id)) = row else {
-            return Ok(None);
-        };
-        if self.chat_exclusion_status(&client, &chat_id)? {
-            return Ok(None);
-        }
-        Ok(Some(()))
+            .optional()?)
     }
 
     fn memory_relations(&self, memory_id: &str) -> McResult<Vec<MemoryRelation>> {
