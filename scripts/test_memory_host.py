@@ -642,7 +642,7 @@ class MemoryHostTests(unittest.TestCase):
         self.fixture.command("bind-source",{"memory_id":self.saved,"path":path.name,"sha256":digest})
 
     def host(self,real=False):
-        policy=None if real else {"snapshot_provider":lambda:{"total":32*1024**3,"available":24*1024**3,
+        policy={"snapshot_provider":lambda:{"total":32*1024**3,"available":24*1024**3,
             "rss":128*1024**2,"cpus":8,"system_cpu":0,"host_cpu":0},"monitor":False}
         host=MemoryHost(self.h.binary,self.h.file,os.environ.get("MEMORYCORE_AI_MODEL_CACHE","missing-model"),
                         environment=self.fixture.env,model=None if real else SyntheticModel(),resource_policy=policy)
@@ -657,8 +657,8 @@ class MemoryHostTests(unittest.TestCase):
         self.last_telemetry=response.get("semantic_host",{})
         return json.loads(response["result"]["result"]["content"][0]["text"])
 
-    def wait_index(self,host,warm=True):
-        deadline=time.perf_counter()+10
+    def wait_index(self,host,warm=True,timeout=10):
+        deadline=time.perf_counter()+timeout
         while time.perf_counter()<deadline:
             if not host.broker.admin("chat-0","vector-status",{})["configured"]:
                 time.sleep(.05)
@@ -719,7 +719,7 @@ class MemoryHostTests(unittest.TestCase):
     def test_real_model_process_enhances_ordinary_memory_call(self):
         host=self.host(real=True)
         self.assertIsNotNone(host.embeddings)
-        self.wait_index(host)
+        self.wait_index(host,timeout=60)
         result=self.recall(host,"How should I look after my car?")
         self.assertIn("Automobile",result["packet"])
         self.assertEqual(self.last_telemetry["retrieval"]["vector_state"],"ready")

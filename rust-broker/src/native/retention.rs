@@ -19,7 +19,7 @@ pub fn initialise(db: &Database) -> Result<()> {
         CREATE INDEX IF NOT EXISTS native_archive_chat_due ON native_archive_chat(scope,cleaned,archived_at);
         CREATE TABLE IF NOT EXISTS native_project(scope TEXT PRIMARY KEY,state TEXT NOT NULL,version INTEGER NOT NULL,archived_at INTEGER,cleaned INTEGER NOT NULL DEFAULT 0);")?;
     // Old archives have no trustworthy archival date: start a full grace period now.
-    db.conn.execute("INSERT OR IGNORE INTO native_archive_chat(scope,chat_id,archived_at) SELECT scope,chat_id,? FROM native_chat WHERE state IN ('archived','deleted')", [chrono::Utc::now().timestamp()])?;
+    db.conn.execute("INSERT OR IGNORE INTO native_archive_chat(scope,chat_id,archived_at) SELECT scope,chat_id,? FROM native_chat WHERE state IN ('archived','deleted')", [jiff::Timestamp::now().as_second()])?;
     Ok(())
 }
 
@@ -44,7 +44,7 @@ pub fn chat_transition(k: &Knowledge, chat: &str, state: &str) -> Result<()> {
     } else if state == "archived" || state == "deleted" {
         k.db.conn.execute(
             "INSERT OR IGNORE INTO native_archive_chat(scope,chat_id,archived_at) VALUES(?,?,?)",
-            params![k.session.scope, chat, chrono::Utc::now().timestamp()],
+            params![k.session.scope, chat, jiff::Timestamp::now().as_second()],
         )?;
     }
     Ok(())
@@ -326,7 +326,7 @@ pub fn execute(k: &Knowledge, action: &str, a: &Value) -> Result<Value> {
         }
         "archive-cleanup" => {
             keys(a, &[], &[])?;
-            sweep(k, chrono::Utc::now().timestamp())
+            sweep(k, jiff::Timestamp::now().as_second())
         }
         "project-event" => {
             keys(a, &["state", "version"], &[])?;
@@ -362,7 +362,7 @@ pub fn execute(k: &Knowledge, action: &str, a: &Value) -> Result<Value> {
             } else {
                 previous
                     .and_then(|(_, _, a)| a)
-                    .or_else(|| (state == "archived").then(|| chrono::Utc::now().timestamp()))
+                    .or_else(|| (state == "archived").then(|| jiff::Timestamp::now().as_second()))
             };
             k.db.conn.execute("INSERT INTO native_project(scope,state,version,archived_at) VALUES(?,?,?,?) ON CONFLICT(scope) DO UPDATE SET state=excluded.state,version=excluded.version,archived_at=excluded.archived_at",params![k.session.scope,state,version,archived])?;
             super::recovery::revoke_scope(k.db, &k.session.scope)?;
@@ -631,7 +631,7 @@ mod tests {
                 [&s.scope],
             )
             .unwrap();
-        let before = chrono::Utc::now().timestamp();
+        let before = jiff::Timestamp::now().as_second();
         initialise(&db).unwrap();
         let start = archived_at(&k);
         assert!(start >= before);

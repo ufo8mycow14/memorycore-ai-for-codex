@@ -226,11 +226,7 @@ impl Database {
     }
     pub fn rows(&self, sql: &str, values: Vec<Sql>) -> Result<Vec<Row>> {
         let mut statement = self.conn.prepare_cached(sql)?;
-        let names: Vec<String> = statement
-            .column_names()
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let names: Vec<String> = statement.column_names().map(str::to_owned).collect();
         let mapped = statement.query_map(params_from_iter(values), |row| {
             let mut map = BTreeMap::new();
             for (i, k) in names.iter().enumerate() {

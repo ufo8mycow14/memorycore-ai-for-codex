@@ -206,7 +206,7 @@ pub fn plan(a: &Value) -> Result<Value> {
         .unwrap_or(&current["placement"]);
     placement(desired)?;
     let mut base = j!({"action":"continue","source":current["id"],"target":current["id"],"placement":current["placement"],"reason":"continuity","cost_evidence":evidence});
-    let clock = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
+    let clock = jiff::Timestamp::now().as_millisecond() as f64 / 1000.0;
     let idle = |s: &Value| {
         s["status"] == "idle"
             && s["revision"].as_str().is_some_and(|s| !s.is_empty())

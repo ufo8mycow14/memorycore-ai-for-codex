@@ -486,7 +486,7 @@ fn relations(k: &Knowledge, id: &str) -> Result<Value> {
     Ok(j!({"edges":edges,"inferred_truth":false}))
 }
 fn background(k: &Knowledge, a: &Value) -> Result<Value> {
-    let clock = chrono::Utc::now().timestamp_micros() as f64 / 1_000_000.0;
+    let clock = jiff::Timestamp::now().as_microsecond() as f64 / 1_000_000.0;
     let decision = super::generation::evaluate(k.session, &a["chat"], &a["quota"], clock);
     let mut result = decision.receipt();
     if decision.eligible() {
@@ -562,7 +562,7 @@ mod tests {
             j!({"id":"chat","scope":"synthetic","source_root":"unused","allow_admin":true}),
         )
         .unwrap();
-        let mut r: Request = serde_json::from_value(j!({"session":"chat","id":"retry-request","operation":"admin","arguments":{"action":"stage","arguments":{"text":"Synthetic retry body"}},"recovery":{"key":"unique-write","expires_at":chrono::Utc::now().timestamp()+3600}})).unwrap();
+        let mut r: Request = serde_json::from_value(j!({"session":"chat","id":"retry-request","operation":"admin","arguments":{"action":"stage","arguments":{"text":"Synthetic retry body"}},"recovery":{"key":"unique-write","expires_at":jiff::Timestamp::now().as_second()+3600}})).unwrap();
         assert!(respond_bounded(&db, &s, &r, false, 16).is_err());
         let first = respond(&db, &s, &r, false).unwrap();
         let replay = respond(&db, &s, &r, false).unwrap();
@@ -591,7 +591,7 @@ mod tests {
         s.allow_admin = false;
         assert!(respond(&db, &s, &r, false).is_err());
         s.allow_admin = true;
-        r.recovery.as_mut().unwrap().expires_at = chrono::Utc::now().timestamp() - 1;
+        r.recovery.as_mut().unwrap().expires_at = jiff::Timestamp::now().as_second() - 1;
         assert!(respond(&db, &s, &r, false).is_err());
         assert_eq!(
             db.conn

@@ -57,21 +57,61 @@ pub fn sha(raw: &[u8]) -> Vec<u8> {
     Sha256::digest(raw).to_vec()
 }
 
+fn parse_instant(text: &str) -> Result<jiff::Timestamp> {
+    static WIRE_TIME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$").unwrap()
+    });
+    ensure(WIRE_TIME.is_match(text), "invalid timestamp")?;
+    Ok(text.parse()?)
+}
+
+fn wire_time(instant: jiff::Timestamp) -> String {
+    instant.strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string()
+}
+
 pub fn now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+    wire_time(jiff::Timestamp::now())
 }
 
 pub fn timestamp(text: &str) -> Result<String> {
-    Ok(chrono::DateTime::parse_from_rfc3339(text)?
-        .with_timezone(&chrono::Utc)
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, false))
+    Ok(wire_time(parse_instant(text)?))
 }
 
 pub fn after_days(days: i64, base: &str) -> Result<String> {
-    let value = chrono::DateTime::parse_from_rfc3339(base)?
-        .checked_add_signed(chrono::Duration::try_days(days).ok_or("invalid interval")?)
-        .ok_or("invalid interval")?;
-    Ok(value
-        .with_timezone(&chrono::Utc)
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, false))
+    let seconds = days.checked_mul(86_400).ok_or("invalid interval")?;
+    let duration = jiff::SignedDuration::from_secs(seconds);
+    Ok(wire_time(parse_instant(base)?.checked_add(duration)?))
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::*;
+
+    #[test]
+    fn normalises_offsets_and_fractional_seconds_before_date_arithmetic() {
+        let base = "2024-03-01T00:30:01.999999999+10:30";
+        assert_eq!(timestamp(base).unwrap(), "2024-02-29T14:00:01+00:00");
+        assert_eq!(after_days(1, base).unwrap(), "2024-03-01T14:00:01+00:00");
+        assert_eq!(after_days(-1, base).unwrap(), "2024-02-28T14:00:01+00:00");
+        assert_eq!(
+            timestamp("1969-12-31T23:59:59.9Z").unwrap(),
+            "1969-12-31T23:59:59+00:00"
+        );
+        assert_eq!(now().len(), 25);
+    }
+
+    #[test]
+    fn rejects_ambiguous_clocks_and_overflow() {
+        for text in [
+            "2024-02-30T12:00:00Z",
+            "2024-01-01T12:00",
+            "2024-01-01T00:00:00+24:00",
+            "2024-01-01T00:00:00Z[UTC]",
+        ] {
+            assert!(timestamp(text).is_err());
+        }
+        for days in [i64::MIN, i64::MAX, 5_000_000] {
+            assert!(after_days(days, "2024-02-29T00:00:00Z").is_err());
+        }
+    }
 }
