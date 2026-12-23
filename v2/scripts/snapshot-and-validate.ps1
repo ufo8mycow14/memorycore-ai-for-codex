@@ -62,6 +62,8 @@ $sourcePaths = @(
     'v2/eval/pilot.mjs',
     'v2/eval/review.cjs',
     'v2/eval/stress.cjs',
+    'v2/scripts/rollover.mjs',
+    'v2/tests/rollover.mjs',
     'v2/scripts/snapshot-and-validate.ps1'
 )
 
@@ -72,7 +74,7 @@ foreach ($sourceDirectory in @('v2/src', 'v2/tests')) {
     }
     $unexpectedFiles = @(
         Get-ChildItem -LiteralPath $directoryPath -File -Recurse -Force |
-            Where-Object { $_.Extension -ne '.rs' -and $_.FullName -ne (Join-Path $v2Root 'src\review.css') }
+            Where-Object { $_.Extension -ne '.rs' -and $_.FullName.Substring($repoRoot.Length + 1).Replace('\', '/') -notin $sourcePaths }
     )
     if ($unexpectedFiles.Count -gt 0) {
         throw "Unexpected non-Rust file under $sourceDirectory. Review and extend the release allowlist first."
@@ -203,6 +205,7 @@ if (-not $SnapshotOnly) {
                     @{ name = 'fetch'; arguments = 'cargo +1.100.1 fetch --locked --manifest-path "{0}"' -f (Join-Path $sourceRoot 'Cargo.toml') },
                     @{ name = 'build'; arguments = 'cargo +1.100.1 build --verbose --locked --release --manifest-path "{0}" --target-dir "{1}"' -f (Join-Path $sourceRoot 'Cargo.toml'), $targetDirectory },
                     @{ name = 'test'; arguments = 'cargo +1.100.1 test --release --locked --all-targets --manifest-path "{0}" --target-dir "{1}"' -f (Join-Path $sourceRoot 'Cargo.toml'), $targetDirectory },
+                    @{ name = 'rollover'; arguments = 'node --test "{0}"' -f (Join-Path $sourceRoot 'tests\rollover.mjs') },
                     @{ name = 'clippy'; arguments = 'cargo +1.100.1 clippy --release --locked --all-targets --manifest-path "{0}" --target-dir "{1}" -- -D warnings' -f (Join-Path $sourceRoot 'Cargo.toml'), $targetDirectory }
                 )
                 $env:TMP = $scratchRoot

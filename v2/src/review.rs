@@ -10,6 +10,84 @@ use std::path::{Path, PathBuf};
 pub use crate::evidence::SOURCE_PAGE_SIZE as PAGE_SIZE;
 pub const MAX_PAGE_SIZE: u32 = 1000;
 
+impl Vault {
+    pub fn observe_retrieval(
+        &self,
+        operation: &str,
+        mode: &str,
+        text: &str,
+        started: std::time::Instant,
+    ) {
+        if !self.scope.starts_with("project:") {
+            return;
+        }
+        let elapsed = started.elapsed().as_millis() as i64;
+        let mode = if mode == "exact_identifier" {
+            "exact"
+        } else if mode.contains("onnx-bge") {
+            "onnx"
+        } else if mode.is_empty() {
+            "brief"
+        } else {
+            "other"
+        };
+        let observed = crate::utc_now();
+        let estimate = crate::format::estimate_tokens(text);
+        let items = text
+            .lines()
+            .filter(|line| line.starts_with("M:") || line.starts_with("C:"))
+            .count();
+        let empty = operation.ends_with("recall") && items == 0;
+        let result = self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS retrieval_daily_v1(
+              day TEXT NOT NULL, operation TEXT NOT NULL, mode TEXT NOT NULL,
+              calls INTEGER NOT NULL, empty INTEGER NOT NULL, elapsed_ms INTEGER NOT NULL,
+              output_bytes INTEGER NOT NULL, estimated_tokens INTEGER NOT NULL,
+              PRIMARY KEY(day,operation,mode))"
+        ).and_then(|()| self.conn.execute(
+            "INSERT INTO retrieval_daily_v1 VALUES(?,?,?,1,?,?,?,?)
+             ON CONFLICT(day,operation,mode) DO UPDATE SET calls=calls+1,
+             empty=empty+excluded.empty,elapsed_ms=elapsed_ms+excluded.elapsed_ms,
+             output_bytes=output_bytes+excluded.output_bytes,estimated_tokens=estimated_tokens+excluded.estimated_tokens",
+            params![&observed[..10],operation,mode,empty,elapsed,text.len() as i64,estimate as i64],
+        ));
+        if result.is_err() {
+            eprintln!("MemoryCore: local retrieval measurement unavailable");
+        }
+    }
+}
+
+pub fn metrics(home: &Home, project: &Path) -> McResult<serde_json::Value> {
+    let session = ReviewSession::open(home, project)?;
+    let connection = &session.vault.conn;
+    let mut rows = Vec::new();
+    if connection.table_exists(None, "retrieval_daily_v1")? {
+        let mut statement = connection.prepare(
+            "SELECT day,operation,mode,calls,empty,elapsed_ms,output_bytes,estimated_tokens
+             FROM retrieval_daily_v1 WHERE day BETWEEN date('now','-29 days') AND date('now')
+             ORDER BY day,operation,mode",
+        )?;
+        for row in statement.query_map([], |row| {
+            Ok(serde_json::json!({
+                "day_utc": row.get::<_,String>(0)?, "operation": row.get::<_,String>(1)?,
+                "mode": row.get::<_,String>(2)?, "calls": row.get::<_,i64>(3)?,
+                "empty": row.get::<_,i64>(4)?, "elapsed_ms": row.get::<_,i64>(5)?,
+                "output_bytes": row.get::<_,i64>(6)?, "estimated_tokens": row.get::<_,i64>(7)?
+            }))
+        })? {
+            rows.push(row?);
+        }
+    }
+    let stats = session.vault.stats()?;
+    Ok(serde_json::json!({
+        "schema_version":1,"checked_at":utc_now(),"retrieval_daily":rows,
+        "captured_events":stats.captured_events,"captured_chats":stats.captured_chats,
+        "pending_proposals":stats.pending_proposals,"accepted_proposals":stats.accepted_proposals,
+        "rejected_proposals":stats.rejected_proposals,"curated_active":stats.curated_active,
+        "sources":ReviewSummary::scan(home,project)?
+    }))
+}
+
 #[derive(Debug, Serialize)]
 pub struct Finding {
     memory_id: String,

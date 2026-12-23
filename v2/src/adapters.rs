@@ -316,11 +316,10 @@ pub fn detect_adapters(home: &Home) -> Vec<AgentAdapter> {
     list
 }
 
-/// Ultra-compact managed global pointer (~84 tokens total vs 468 tokens for always-on MCP!).
 pub fn render_global_pointer(home: &Home) -> String {
     format!(
         "{BLOCK_START}\n\
-         MemoryCore (`{}`): read `briefs/<slug>.md` & `instructions/USER_PREFS.md` at start (0 tool calls). Deep recall/save on demand via `mc recall \"<q>\"`, `mc brief`, `mc save -s \"<subj>\" -m \"<sum>\"`, `mc proposals`. Sensitive (`pointer_only`) projects stay encrypted-only.\n\
+         MemoryCore (`{}`): prior context only; prefer direct evidence. `pointer_only`: encrypted CLI only. Opt-in rollover: topic switch or user turn 9.\n\
          {BLOCK_END}",
         home.root.display(),
     )
@@ -333,9 +332,8 @@ pub fn render_project_pointer(home: &Home, proj: &ProjectEntry) -> String {
             let brief = home.brief_path_for_slug(&proj.slug);
             format!(
                 "{BLOCK_START}\n\
-                 MemoryCore (`{}`): read static brief `{}` when orienting; deep search via `mc recall \"<query>\"` and save settled decisions via `mc save -s \"<subject>\" -m \"<summary>\"`.\n\
+                 MemoryCore: for prior decisions only, check `{}` or `mc recall`. Verify sources.\n\
                  {BLOCK_END}",
-                proj.slug,
                 brief.display(),
             )
         }
@@ -520,6 +518,7 @@ mod tests {
             root: PathBuf::from(r"C:\MemoryCore"),
         };
         let ptr = render_global_pointer(&home);
+        assert!(ptr.contains("topic switch or user turn 9"));
         let toks = crate::format::estimate_tokens(&ptr);
         assert!(
             toks < 100,

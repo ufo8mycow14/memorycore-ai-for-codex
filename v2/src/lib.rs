@@ -13,6 +13,7 @@ pub mod mcp;
 pub mod migrate;
 pub mod policy;
 pub mod review;
+pub mod rollover;
 pub mod semantic;
 pub mod upgrade_v1;
 pub mod vault;

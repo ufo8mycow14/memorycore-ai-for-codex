@@ -18,6 +18,7 @@ use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CaptureSummary {
+    pub rotation_recovered: bool,
     pub pid: u32,
     pub sources_scanned: Vec<String>,
     pub files_seen: usize,
@@ -267,6 +268,7 @@ pub fn run_capture_and_consolidation(
     now_epoch: Option<f64>,
 ) -> McResult<CaptureSummary> {
     let mut summary = CaptureSummary {
+        rotation_recovered: recover_rotation_state(home)?,
         pid: std::process::id(),
         checked_at: crate::utc_now(),
         quota_remaining_percent: read_effective_quota(home),
@@ -418,13 +420,15 @@ pub fn run_capture_and_consolidation(
             summary.consolidation_errors += 1;
             continue;
         };
-        let idle_list = match vault.idle_chats(idle_secs, clock, 10) {
-            Ok(chats) => chats,
-            Err(_) => {
-                summary.consolidation_errors += 1;
-                continue;
-            }
-        };
+        let idle_list =
+            match vault.eligible_idle_chats(idle_secs, clock, 10, proj.disable_on_external_context)
+            {
+                Ok(chats) => chats,
+                Err(_) => {
+                    summary.consolidation_errors += 1;
+                    continue;
+                }
+            };
         if idle_list.is_empty() {
             continue;
         }
@@ -540,9 +544,33 @@ fn rotation_state_path(home: &Home) -> PathBuf {
     home.state_dir().join("capture-rotation.json")
 }
 
+fn recover_rotation_state(home: &Home) -> McResult<bool> {
+    let path = rotation_state_path(home);
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    let metadata = fs::symlink_metadata(&path)?;
+    if !metadata.is_file() || metadata.len() > 65536 {
+        return Err("unexpected scan cursor file".into());
+    }
+    let bytes = fs::read(&path)?;
+    if let Ok(state) = serde_json::from_slice::<RotationState>(&bytes)
+        && state
+            .cursors
+            .values()
+            .all(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Ok(false);
+    }
+    let backup = path.with_extension(format!("{}.invalid", uuid::Uuid::new_v4()));
+    fs::rename(&path, backup)?;
+    atomic_write(&path, &serde_json::to_vec(&RotationState::default())?)?;
+    Ok(true)
+}
+
 fn load_rotation_state(home: &Home) -> McResult<RotationState> {
     let path = rotation_state_path(home);
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(RotationState::default());
     }
     Ok(serde_json::from_slice(&fs::read(path)?)?)
@@ -1239,6 +1267,42 @@ fn percent_decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_recovery_preserves_corruption_and_only_resets_scan_order() {
+        let home = Home {
+            root: std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
+        };
+        fs::create_dir_all(home.state_dir()).unwrap();
+        let path = rotation_state_path(&home);
+        assert!(!recover_rotation_state(&home).unwrap());
+        for bytes in [
+            vec![0; 273],
+            b"{\"cursors\":{\"files-codex\":\"bad\"}}".to_vec(),
+        ] {
+            fs::write(&path, &bytes).unwrap();
+            assert!(recover_rotation_state(&home).unwrap());
+            assert!(
+                fs::read_dir(home.state_dir())
+                    .unwrap()
+                    .flatten()
+                    .any(|item| {
+                        item.path()
+                            .extension()
+                            .is_some_and(|suffix| suffix == "invalid")
+                            && fs::read(item.path()).unwrap() == bytes
+                    })
+            );
+            assert!(load_rotation_state(&home).unwrap().cursors.is_empty());
+            set_rotation_cursor(&home, "files-codex", "one").unwrap();
+            assert!(!recover_rotation_state(&home).unwrap());
+            assert_eq!(
+                load_rotation_state(&home).unwrap().cursors["files-codex"],
+                sha256_str("one")
+            );
+        }
+        assert!(!home.root.join("vaults").exists());
+    }
 
     #[test]
     fn candidate_budget_checkpoints_only_complete_turns_and_keeps_all_candidates_in_turn() {

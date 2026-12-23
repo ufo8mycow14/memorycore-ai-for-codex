@@ -49,6 +49,7 @@ pub(crate) fn set_excluded(
         params![client, chat_id, i64::from(excluded), now],
     )?;
     if excluded {
+        crate::rollover::exclude(&tx, client, chat_id)?;
         tx.execute(
             "UPDATE consolidation_proposal SET status=4, updated_at=?
              WHERE status=0 AND client=? AND chat_id=?",

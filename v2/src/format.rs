@@ -81,6 +81,13 @@ pub fn format_brief_text(
         "*(Untrusted memory leads — verify against current project files.)*\n",
         max_tokens,
     );
+    if pending_proposals > 0 {
+        append_with_budget(
+            &mut output,
+            &format!("Pending review: {pending_proposals} (`mc proposals`)\n"),
+            max_tokens,
+        );
+    }
 
     for (heading, records, summary_limit) in [
         ("\n## Pinned\n", pinned, 220),
@@ -95,9 +102,10 @@ pub fn format_brief_text(
                 memory.subject,
                 clip_clean(&memory.summary, summary_limit)
             );
-            if !append_with_budget(&mut output, &line, max_tokens) {
+            if estimate_tokens(&format!("{output}{line}")) > max_tokens {
                 break;
             }
+            output.push_str(&line);
         }
     }
 
@@ -119,26 +127,43 @@ pub fn format_brief_text(
         }
     }
 
-    if pending_proposals > 0 {
-        append_with_budget(
-            &mut output,
-            &format!(
-                "\n*Pending 24h proposals: {pending_proposals} (run `mc proposals` to review).*\n"
-            ),
-            max_tokens,
-        );
-    }
-
     output
 }
 
-/// Format hybrid recall hits into ultra-terse plain text strictly within `max_tokens`.
+pub fn recall_packet(
+    query: &str,
+    mode: &str,
+    curated: &[MemoryRecord],
+    captured: &[CaptureMatch],
+    budget: Option<usize>,
+) -> String {
+    let mixed = !captured.is_empty() && !curated.is_empty();
+    let maximum = budget.unwrap_or(if mixed { 320 } else { 180 });
+    let curated_max = if mixed && budget.is_none() {
+        180
+    } else {
+        maximum
+    };
+    render_recall(query, mode, curated, captured, maximum, curated_max)
+}
+
 pub fn format_recall_text(
     query: &str,
     mode: &str,
     curated: &[MemoryRecord],
     captured: &[CaptureMatch],
     max_tokens: usize,
+) -> String {
+    render_recall(query, mode, curated, captured, max_tokens, max_tokens)
+}
+
+fn render_recall(
+    query: &str,
+    mode: &str,
+    curated: &[MemoryRecord],
+    captured: &[CaptureMatch],
+    max_tokens: usize,
+    curated_max: usize,
 ) -> String {
     let mut output = String::new();
     let header = format!("[recall q={:?} mode={mode}]\n", clip_clean(query, 80));
@@ -156,18 +181,23 @@ pub fn format_recall_text(
     for memory in curated {
         let pin = if memory.pinned { "*" } else { "" };
         let date = memory.updated_at.get(..10).unwrap_or(&memory.updated_at);
-        let prefix = format!("M:{}{pin} ({date}) {} — ", memory.memory_id, memory.subject);
-        if estimate_tokens(&format!("{}{prefix}", output)) > max_tokens {
-            continue;
-        }
-        output.push_str(&prefix);
-        if !append_with_budget(
-            &mut output,
-            &format!("{}\n", clip_clean(&memory.summary, 280)),
-            max_tokens,
-        ) {
+        let prefix = format!(
+            "M:{}{pin} ({date}) {} — ",
+            memory.memory_id,
+            clip_clean(&memory.subject, 128)
+        );
+        let line = format!("{prefix}{}\n", clip_clean(&memory.summary, 280));
+        if estimate_tokens(&format!("{output}{line}")) > curated_max {
+            if !output.lines().any(|line| line.starts_with("M:"))
+                && estimate_tokens(&format!("{output}{prefix}…\n")) <= curated_max
+            {
+                output =
+                    fit_token_budget(&format!("{output}{line}"), curated_max.saturating_sub(1));
+                output.push('\n');
+            }
             break;
         }
+        output.push_str(&line);
     }
 
     for capture in captured {
@@ -179,17 +209,16 @@ pub fn format_recall_text(
             "C:{} [{} {} {}] ",
             capture.event_id, capture.client, date, capture.role
         );
-        if estimate_tokens(&format!("{}{prefix}", output)) > max_tokens {
-            continue;
-        }
-        output.push_str(&prefix);
-        if !append_with_budget(
-            &mut output,
-            &format!("{}\n", clip_clean(&capture.text, 220)),
-            max_tokens,
-        ) {
+        let line = format!("{prefix}{}\n", clip_clean(&capture.text, 220));
+        if estimate_tokens(&format!("{output}{line}")) > max_tokens {
+            if !output.lines().any(|line| line.starts_with("C:"))
+                && estimate_tokens(&format!("{output}{prefix}…")) <= max_tokens
+            {
+                output = fit_token_budget(&format!("{output}{line}"), max_tokens);
+            }
             break;
         }
+        output.push_str(&line);
     }
 
     if curated.is_empty() && captured.is_empty() {
@@ -205,12 +234,14 @@ pub fn format_proposals_text(proposals: &[ProposalRecord]) -> String {
     let mut out = String::new();
     for p in proposals {
         out.push_str(&format!(
-            "P:{} [{} {}] {} — {}\n  digest: {}\n",
+            "P:{} [{} {}] {} — {}\n  event: {} | expires: {}\n  digest: {}\n",
             p.proposal_id,
             p.client,
             p.status,
             p.subject,
-            clip_clean(&p.summary, 220),
+            p.summary,
+            p.source_event_id,
+            p.expires_at,
             p.review_digest
         ));
     }

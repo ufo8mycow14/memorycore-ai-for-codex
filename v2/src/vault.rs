@@ -806,9 +806,10 @@ impl Vault {
                  ORDER BY bm25(memories_fts), m.pinned DESC, m.updated_at DESC, m.memory_id ASC
                  LIMIT ?",
             )?;
-            let rows = stmt.query_map(params![fts_q, self.scope, (limit * 3) as i64], |row| {
-                row.get::<_, String>(0)
-            })?;
+            let rows = stmt.query_map(
+                params![fts_q, self.scope, (limit.max(8) * 3) as i64],
+                |row| row.get::<_, String>(0),
+            )?;
             for (rank, result) in rows.enumerate() {
                 let id = result?;
                 let contribution = 1.0 / (20.0 + rank as f64);
@@ -877,7 +878,7 @@ impl Vault {
                 .collect()
             };
             if !candidates.is_empty() {
-                let ranked = turbovec_rank(&query_vector, &candidates, limit * 3);
+                let ranked = turbovec_rank(&query_vector, &candidates, limit.max(8) * 3);
                 let mut contributed = false;
                 for (rank, (id, sim)) in ranked.into_iter().enumerate() {
                     if sim > 0.08 {
@@ -1213,6 +1214,16 @@ impl Vault {
         now_epoch: f64,
         limit: usize,
     ) -> McResult<Vec<IdleChatInfo>> {
+        self.eligible_idle_chats(idle_seconds, now_epoch, limit, false)
+    }
+
+    pub fn eligible_idle_chats(
+        &self,
+        idle_seconds: u64,
+        now_epoch: f64,
+        limit: usize,
+        skip_external: bool,
+    ) -> McResult<Vec<IdleChatInfo>> {
         let threshold = idle_seconds.max(MIN_IDLE_SECONDS) as f64;
         let mut stmt = self.conn.prepare(
             "SELECT ce.chat_id, ce.client, max(ce.observed_at), max(ce.pk), count(*) FILTER (WHERE ce.role!='tool_meta'), max(ce.external_context),
@@ -1226,11 +1237,12 @@ impl Vault {
                )
              GROUP BY ce.client, ce.chat_id
              HAVING count(*) FILTER (WHERE ce.role!='tool_meta') > 0
+                AND (?1=0 OR max(ce.external_context)=0)
              ORDER BY CASE WHEN COALESCE(cc.last_pk, 0) < max(ce.pk) THEN 0 ELSE 1 END,
                       max(ce.observed_at) ASC
              LIMIT 1000",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map([skip_external], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -2025,6 +2037,15 @@ fn decode_body(gz: Option<&[u8]>, plain: Option<&str>) -> McResult<String> {
     Ok(String::new())
 }
 
+fn release_number(candidate: &str) -> bool {
+    let mut parts = candidate.split('.');
+    (0..3).all(|_| {
+        parts
+            .next()
+            .is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    }) && parts.next().is_none()
+}
+
 fn targeted_identifier_query(query: &str) -> Option<String> {
     let chars: Vec<char> = query.chars().collect();
     let mut identifiers = Vec::new();
@@ -2044,7 +2065,7 @@ fn targeted_identifier_query(query: &str) -> Option<String> {
             .trim_end_matches(['.', '-', '_', '/'])
             .to_owned();
         if candidate.chars().count() >= 4
-            && candidate.chars().any(char::is_alphabetic)
+            && (candidate.chars().any(char::is_alphabetic) || release_number(&candidate))
             && candidate.chars().any(char::is_numeric)
             && !(candidate.len() >= 32 && candidate.chars().all(|c| c.is_ascii_hexdigit()))
         {
@@ -2055,6 +2076,10 @@ fn targeted_identifier_query(query: &str) -> Option<String> {
         return None;
     }
     let identifier = identifiers.pop()?;
+    let identifier = match identifier.strip_prefix(['v', 'V']) {
+        Some(number) if release_number(number) => number.to_owned(),
+        _ => identifier,
+    };
 
     let words: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
@@ -2096,7 +2121,8 @@ fn targeted_identifier_query(query: &str) -> Option<String> {
         .trim_end_matches(['.', '?', '!', ',', ';', ':'])
         .trim();
     let identifier_only = query_without_terminal_punctuation.eq_ignore_ascii_case(&identifier);
-    (direct_question_or_lookup || identifier_only).then_some(identifier)
+    (direct_question_or_lookup || identifier_only || release_number(&identifier))
+        .then_some(identifier)
 }
 
 fn identifier_fts_phrase(identifier: &str) -> String {
@@ -2105,8 +2131,8 @@ fn identifier_fts_phrase(identifier: &str) -> String {
         .filter(|s| !s.is_empty())
         .map(|s| format!("\"{s}\""))
         .collect();
-    if terms.is_empty() {
-        String::new()
+    if release_number(identifier) {
+        format!("{0} OR \"v{identifier}\"", terms.join(" + "))
     } else {
         terms.join(" + ")
     }
@@ -2115,6 +2141,9 @@ fn identifier_fts_phrase(identifier: &str) -> String {
 fn contains_whole_identifier(text: &str, identifier: &str) -> bool {
     let lower = text.to_lowercase();
     let needle = identifier.to_lowercase();
+    if release_number(identifier) && contains_whole_identifier(&lower, &format!("v{needle}")) {
+        return true;
+    }
     lower.match_indices(&needle).any(|(start, _)| {
         let end = start + needle.len();
         let before = lower[..start].chars().next_back();
@@ -2163,6 +2192,18 @@ mod tests {
 
     #[test]
     fn targeted_identifier_query_classifies_intent_and_identifier_boundaries() {
+        assert_eq!(
+            targeted_identifier_query("MemoryCore 3.1.0"),
+            Some("3.1.0".into())
+        );
+        assert_eq!(targeted_identifier_query("compare 3.1.0 and 3.2.0"), None);
+        assert!(!contains_whole_identifier("13.1.0", "3.1.0"));
+        assert!(contains_whole_identifier("MemoryCore v3.1.0", "3.1.0"));
+        assert!(!contains_whole_identifier("dev3.1.0", "3.1.0"));
+        assert_eq!(
+            targeted_identifier_query("MemoryCore v3.1.0"),
+            Some("3.1.0".into())
+        );
         assert_eq!(
             targeted_identifier_query("find AB-123.4"),
             Some("AB-123.4".into())
@@ -2214,7 +2255,7 @@ mod tests {
             .save_memory(
                 "semantic",
                 "Record AB-123",
-                "Owner: Casey.",
+                "Owner: Casey. Release v3.1.0.",
                 "ticket",
                 false,
                 "curated",
@@ -2238,6 +2279,14 @@ mod tests {
                 .unwrap()
                 .0
                 .is_empty()
+        );
+        assert_eq!(
+            vault
+                .recall_curated("Release 3.1.0", 5, None)
+                .unwrap()
+                .0
+                .len(),
+            1
         );
         let event = sha256_str("exact-id-event");
         vault
@@ -2311,6 +2360,12 @@ mod tests {
         assert_eq!(idle.len(), 1);
         assert_eq!(idle[0].turn_count, 1);
         assert!(idle[0].external_context);
+        assert!(
+            vault
+                .eligible_idle_chats(MIN_IDLE_SECONDS, epoch, 5, true)
+                .unwrap()
+                .is_empty()
+        );
         vault
             .conn
             .execute_batch(

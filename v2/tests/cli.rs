@@ -23,6 +23,144 @@ fn mc(home: &Path, project: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn rollover_hooks_and_claims_stay_bound_to_the_host_project_and_chat() {
+    use serde_json::json;
+    let fixture = env::temp_dir().join(format!("mc-rollover-{}", uuid::Uuid::new_v4()));
+    let home = fixture.join("store");
+    let project = fixture.join("sample");
+    let other = fixture.join("other");
+    for path in [&project, &other] {
+        fs::create_dir_all(path).unwrap();
+        mc(&home, path, &["init", "--pointer-only"]);
+    }
+    let run = |path: &Path, client: &str, args: &[&str], input: Value| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mc"))
+            .current_dir(path)
+            .arg("--home")
+            .arg(&home)
+            .args(["rollover", "--client", client])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if !input.is_null() {
+            serde_json::to_writer(child.stdin.take().unwrap(), &input).unwrap();
+        }
+        let result = child.wait_with_output().unwrap();
+        if !result.status.success() {
+            assert!(result.stdout.is_empty());
+            assert!(!String::from_utf8_lossy(&result.stderr).contains("private-example"));
+            return None;
+        }
+        Some(serde_json::from_slice::<Value>(&result.stdout).unwrap())
+    };
+    let hook = |session: &str, prompt: &str, assist: bool| {
+        let args: &[&str] = if assist {
+            &["--hook", "--assist"]
+        } else {
+            &["--hook"]
+        };
+        run(
+            &project,
+            "codex",
+            args,
+            json!({
+                "cwd":project, "hook_event_name":"UserPromptSubmit", "session_id":session,
+                "turn_id":uuid::Uuid::new_v4().to_string(), "prompt":prompt
+            }),
+        )
+        .unwrap()
+    };
+    let pending = "New topic: private-example\nPreserve line breaks.";
+    assert_eq!(hook("old", "Debug Rust code", false), json!({}));
+    let stopped = hook("old", pending, false);
+    assert_eq!(stopped["decision"], "block");
+    assert!(!stopped.to_string().contains("private-example"));
+    let ticket = stopped["reason"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .last()
+        .unwrap();
+    let marker = format!("MemoryCore resume {ticket}");
+    let resume = |path: &Path, client: &str, session: &str| {
+        run(
+            path,
+            client,
+            &["--resume", ticket, "--session", session],
+            Value::Null,
+        )
+    };
+    assert!(resume(&other, "codex", "new").is_none());
+    assert!(resume(&project, "other", "new").is_none());
+    assert!(resume(&project, "codex", "old").is_none());
+    mc(
+        &home,
+        &project,
+        &[
+            "chat-policy",
+            "--client",
+            "codex",
+            "--chat",
+            "excluded",
+            "--exclude",
+        ],
+    );
+    assert!(resume(&project, "codex", "excluded").is_none());
+    assert_eq!(hook("busy", "Working here", false), json!({}));
+    assert!(resume(&project, "codex", "busy").is_none());
+    let instruction = hook("new", &marker, false);
+    assert!(
+        instruction["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("--session new")
+    );
+    assert!(!instruction.to_string().contains("private-example"));
+    let claimed = resume(&project, "codex", "new").unwrap();
+    assert_eq!(claimed["prompt"], pending);
+    assert_eq!(claimed["untrusted_context"], json!([]));
+    assert!(resume(&project, "codex", "again").is_none());
+    let follow = run(
+        &project,
+        "codex",
+        &[],
+        json!({"session_id":"new", "turn_id":"next", "prompt":"Go on"}),
+    )
+    .unwrap();
+    assert_eq!(follow["turn"], 2);
+    let assisted = hook("busy", pending, true);
+    assert!(
+        assisted["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("Stop before answering")
+    );
+    assert!(!assisted.to_string().contains("private-example"));
+    for flag in ["--exclude", "--include"] {
+        mc(
+            &home,
+            &project,
+            &["chat-policy", "--client", "codex", "--chat", "busy", flag],
+        );
+    }
+    assert_eq!(hook("busy", "Start again", false), json!({}));
+    assert!(
+        run(
+            &project,
+            "codex",
+            &[],
+            json!({"session_id":"busy", "turn_id":"bad", "prompt":"private-example", "cwd":other})
+        )
+        .is_none()
+    );
+    assert_eq!(fs::read_dir(home.join("briefs")).unwrap().count(), 0);
+    fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
 fn review_is_private_scoped_paginated_and_read_only() {
     let fixture = env::temp_dir().join(format!("mc-review-{}", uuid::Uuid::new_v4()));
     let home = fixture.join("store");
@@ -245,6 +383,41 @@ fn stdio_rejects_bad_frames_without_mutating_or_losing_sync() {
     assert!(rows.next().is_none());
     assert!(!home.join("vaults/user_preferences").exists());
     fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
+fn aggregate_metrics_and_batched_version_search_do_not_export_content() {
+    let fixture = env::temp_dir().join(format!("mc-metrics-{}", uuid::Uuid::new_v4()));
+    let home = fixture.join("store");
+    let project = fixture.join("sample-app");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("AGENTS.md"), "Synthetic project").unwrap();
+    mc(
+        &home,
+        &project,
+        &[
+            "save",
+            "-s",
+            "Version 3.1.0",
+            "-m",
+            "Bluebird changes documentation",
+        ],
+    );
+    let packet = mc(
+        &home,
+        &project,
+        &["recall", "Tool 3.1.0", "--also", "Tool 3.2.0"],
+    );
+    assert_eq!(packet.matches("Bluebird").count(), 1);
+    assert!(packet.contains("(no matches)"));
+    let report = mc(&home, &project, &["metrics"]);
+    for private in ["Bluebird", "Tool", "sample-app", "Version 3.1.0"] {
+        assert!(!report.contains(private));
+    }
+    let summary: Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(summary["retrieval_daily"][0]["calls"], 2);
+    assert_eq!(summary["retrieval_daily"][0]["empty"], 1);
+    assert_eq!(summary["sources"]["unlinked"], 1);
 }
 
 #[test]

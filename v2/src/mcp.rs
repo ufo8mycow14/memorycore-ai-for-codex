@@ -2,11 +2,11 @@
 //! Tool schema is kept strictly under 120 tokens (75% smaller than v1.6's 468 tokens) and
 //! outputs ultra-terse plain text rather than verbose JSON.
 use crate::brief::{BriefSource, brief_memories, compile_project_brief, compile_user_prefs_brief};
-use crate::format::{format_brief_text, format_proposals_text, format_recall_text};
+use crate::format::{format_brief_text, format_proposals_text, recall_packet};
 use crate::home::{Config, Home};
 use crate::semantic::SemanticEngine;
 use crate::vault::Vault;
-use crate::{DEFAULT_BRIEF_TOKENS, DEFAULT_RECALL_TOKENS, McResult, VERSION};
+use crate::{DEFAULT_BRIEF_TOKENS, McResult, VERSION};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -40,16 +40,16 @@ fn next_frame(
     }
 }
 
-/// Ultra-compact MCP tool schema (< 115 tokens vs v1.6's 468 tokens — >75% smaller!).
 pub fn slim_tool_schema() -> Value {
     json!({
         "name": "mc",
-        "description": "Encrypted local memory: brief|recall|save|proposals|accept|reject|status",
+        "description": "Project memory; rollover via turn",
         "inputSchema": {
             "type": "object",
             "required": ["a"],
             "properties": {
-                "a": {"enum": ["brief","recall","save","proposals","accept","reject","status"]},
+                "a": {"enum": ["brief","recall","save","proposals","accept","reject","status","rollover"]},
+                "turn": {"type": "object"},
                 "p": {"type": "string"},
                 "q": {"type": "string"},
                 "s": {"type": "string"},
@@ -70,6 +70,13 @@ fn valid_arguments(args: &Value) -> bool {
         return false;
     };
     let required: &[&str] = match args.get("a").and_then(Value::as_str) {
+        Some("rollover") => {
+            return args["turn"].is_object()
+                && fields
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "a" | "turn" | "p"))
+                && fields.get("p").is_none_or(Value::is_string);
+        }
         Some("brief" | "proposals" | "status") => &[],
         Some("recall") => &["q"],
         Some("save") => &["s", "m"],
@@ -238,6 +245,10 @@ fn dispatch_tool(
                 return Err("MCP project path is outside this host's bound project".into());
             }
         }
+        if action == "rollover" {
+            let current = home.current_registration(&cfg, bound_project)?;
+            return crate::rollover::mcp(home, current, &args["turn"]);
+        }
         let entry = bound_project.clone();
         let (d, s) = home.vault_dir_for_entry(&entry);
         (d, s, Some(entry))
@@ -259,6 +270,7 @@ fn dispatch_tool(
             ))
         }
         "brief" => {
+            let started = std::time::Instant::now();
             let budget = args
                 .get("t")
                 .and_then(Value::as_u64)
@@ -280,25 +292,24 @@ fn dispatch_tool(
                 .as_ref()
                 .map(|e| e.slug.as_str())
                 .unwrap_or("user_preferences");
-            Ok(format_brief_text(
+            let output = format_brief_text(
                 name,
                 &pinned,
                 &recent,
                 &chats,
                 st.pending_proposals.max(0) as usize,
                 budget,
-            ))
+            );
+            vault.observe_retrieval("mcp_brief", "", &output, started);
+            Ok(output)
         }
         "recall" => {
+            let started = std::time::Instant::now();
             let q = args
                 .get("q")
                 .and_then(Value::as_str)
                 .ok_or("missing query 'q'")?;
-            let budget = args
-                .get("t")
-                .and_then(Value::as_u64)
-                .map(|v| v as usize)
-                .unwrap_or(DEFAULT_RECALL_TOKENS);
+            let budget = args.get("t").and_then(Value::as_u64).map(|v| v as usize);
             let (mut cur, mode) = vault.recall_curated(q, 8, Some(engine))?;
             if let Some(entry) = proj_entry.as_ref() {
                 vault.guard_recall_sources(&mut cur, Path::new(&entry.path))?;
@@ -308,7 +319,9 @@ fn dispatch_tool(
             } else {
                 vault.search_captured(q, 5, 220)?
             };
-            Ok(format_recall_text(q, &mode, &cur, &cap, budget))
+            let output = recall_packet(q, &mode, &cur, &cap, budget);
+            vault.observe_retrieval("mcp_recall", &mode, &output, started);
+            Ok(output)
         }
         "save" => {
             let subj = args
@@ -396,6 +409,45 @@ mod tests {
             "slim MCP schema grew to {toks} tokens ({} bytes)",
             s.len()
         );
+    }
+
+    #[test]
+    fn rollover_mcp_routes_only_in_the_current_project() {
+        let tmp = std::env::temp_dir().join(format!("mc-turn-{}", uuid::Uuid::new_v4()));
+        let home = Home::open(tmp.join("store")).unwrap();
+        let project = tmp.join("editor");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut cfg = home.load_config().unwrap();
+        let entry = home
+            .ensure_project_registered(&mut cfg, &project, None)
+            .unwrap();
+        let mut engine = SemanticEngine::new(home.models_dir(), home.bin_dir());
+        let mut invoke = |args: Value| {
+            let msg = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"mc", "arguments":args}});
+            handle_bound_message(&home, Some(&entry), &mut engine, &msg).unwrap()
+        };
+        let decode = |reply: Value| -> Value {
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+        let mut args = json!({"a":"rollover", "turn":{"op":"prompt", "client":"demo", "session_id":"source", "turn_id":"a", "prompt":"Debug the editor"}});
+        args["prefs"] = json!(true);
+        assert_eq!(invoke(args.clone())["error"]["code"], -32602);
+        args.as_object_mut().unwrap().remove("prefs");
+        args["p"] = json!(home.root);
+        assert_eq!(invoke(args.clone())["result"]["isError"], true);
+        args.as_object_mut().unwrap().remove("p");
+        assert_eq!(decode(invoke(args.clone()))["turn"], 1);
+        args["turn"]["turn_id"] = json!("b");
+        args["turn"]["prompt"] = json!("Unrelated question: baking");
+        let split = decode(invoke(args));
+        assert_eq!(split["action"], "handoff");
+        let ticket = &split["handoff_id"];
+        let start = json!({"a":"rollover", "turn":{"op":"resume", "client":"demo", "ticket":ticket, "session_id":"fresh"}});
+        let claimed = decode(invoke(start.clone()));
+        assert_eq!(claimed["prompt"], "Unrelated question: baking");
+        assert_eq!(claimed["untrusted_context"], json!([]));
+        assert_eq!(invoke(start)["result"]["isError"], true);
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]

@@ -10,9 +10,7 @@ use memorycore::brief::{
 use memorycore::capture::run_capture_and_consolidation;
 use memorycore::crypto::{atomic_write, sha256_str};
 use memorycore::evidence::{EvidenceDraft, MemoryWrite};
-use memorycore::format::{
-    estimate_tokens, format_brief_text, format_proposals_text, format_recall_text,
-};
+use memorycore::format::{estimate_tokens, format_brief_text, format_proposals_text};
 use memorycore::home::{BriefMode, Home};
 use memorycore::mcp::{serve_stdio, slim_tool_schema};
 use memorycore::migrate::{
@@ -114,6 +112,8 @@ impl ReviewArgs {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(about = "Check a user prompt before answering, or resume a project-bound handoff")]
+    Rollover(memorycore::rollover::Args),
     /// Print a compact project brief within an estimated token budget
     Brief {
         #[arg(short, long)]
@@ -128,12 +128,18 @@ enum Command {
     /// Hybrid TurboVec + FTS5 recall returning ultra-terse plain text
     Recall {
         query: String,
+        #[arg(long, help = "Additional searches in the same engine, up to seven")]
+        also: Vec<String>,
         #[arg(short, long)]
         project: Option<PathBuf>,
         #[arg(long)]
         prefs: bool,
-        #[arg(short, long, default_value_t = DEFAULT_RECALL_TOKENS)]
-        tokens: usize,
+        #[arg(
+            short,
+            long,
+            help = "Estimated output budget per search; adaptive if omitted"
+        )]
+        tokens: Option<usize>,
         #[arg(short, long, default_value_t = 8)]
         limit: usize,
         #[arg(long)]
@@ -184,6 +190,11 @@ enum Command {
     },
     #[command(about = "Check linked sources without printing memory text or changing the vault")]
     Review(ReviewArgs),
+    #[command(about = "Read aggregate retrieval, proposal and source-health counters as JSON")]
+    Metrics {
+        #[arg(short, long)]
+        project: Option<PathBuf>,
+    },
     /// Browse project topics and reviewed memories
     Browse {
         #[arg(short, long)]
@@ -430,6 +441,8 @@ fn run(cli: Cli) -> McResult<std::process::ExitCode> {
         Command::Workstation(
             WorkstationCommand::Restore { .. } | WorkstationCommand::Import { .. }
         ) | Command::Review(_)
+            | Command::Metrics { .. }
+            | Command::Rollover(_)
     ) {
         Home { root: home_root }
     } else {
@@ -437,12 +450,14 @@ fn run(cli: Cli) -> McResult<std::process::ExitCode> {
     };
 
     match cli.cmd {
+        Command::Rollover(args) => args.execute(&home)?,
         Command::Brief {
             project,
             prefs,
             tokens,
             no_chats,
         } => {
+            let started = std::time::Instant::now();
             let (vault, name, root) = open_bound_vault(&home, project, prefs)?;
             let source = root
                 .as_deref()
@@ -454,20 +469,20 @@ fn run(cli: Cli) -> McResult<std::process::ExitCode> {
                 vault.recent_captured(4, 150)?
             };
             let st = vault.stats()?;
-            print!(
-                "{}",
-                format_brief_text(
-                    &name,
-                    &pinned,
-                    &recent,
-                    &chats,
-                    st.pending_proposals.max(0) as usize,
-                    tokens
-                )
+            let output = format_brief_text(
+                &name,
+                &pinned,
+                &recent,
+                &chats,
+                st.pending_proposals.max(0) as usize,
+                tokens,
             );
+            vault.observe_retrieval("cli_brief", "", &output, started);
+            print!("{output}");
         }
         Command::Recall {
             query,
+            also,
             project,
             prefs,
             tokens,
@@ -475,59 +490,80 @@ fn run(cli: Cli) -> McResult<std::process::ExitCode> {
             curated_only,
             explain,
         } => {
+            if also.len() > 7
+                || std::iter::once(&query)
+                    .chain(&also)
+                    .any(|value| value.trim().is_empty())
+            {
+                return Err("provide one to eight non-empty queries".into());
+            }
             let (vault, _, project_root) = open_bound_vault(&home, project, prefs)?;
             let mut engine = SemanticEngine::new(home.models_dir(), home.bin_dir());
-            let cap = if prefs || curated_only {
-                Vec::new()
-            } else {
-                vault.search_captured(&query, limit.min(6), 220)?
-            };
-            if explain {
-                use std::fmt::Write as _;
-                let (mut cur, mode, trace) =
-                    vault.recall_curated_with_trace(&query, limit, Some(&mut engine))?;
-                let source_statuses = if let Some(root) = &project_root {
-                    vault.guard_recall_sources(&mut cur, root)?
+            for (index, query) in std::iter::once(query).chain(also).enumerate() {
+                if index > 0 {
+                    println!();
+                }
+                let started = std::time::Instant::now();
+                let cap = if prefs || curated_only {
+                    Vec::new()
                 } else {
-                    std::collections::HashMap::new()
+                    vault.search_captured(&query, limit.min(6), 220)?
                 };
-                let mut output = format!("Recall mode: {mode}\n");
-                for memory in &cur {
-                    if let Some(hit) = trace.get(&memory.memory_id) {
-                        write!(output, "M:{} {}", memory.memory_id, memory.subject)?;
-                        if let Some(rank) = hit.lexical_rank {
-                            write!(output, " | lexical rank {rank}")?;
-                        }
-                        if let Some(rank) = hit.semantic_rank {
-                            write!(output, " | semantic rank {rank}")?;
-                        }
-                        if let Some(status) = source_statuses.get(&memory.memory_id) {
-                            write!(output, " | {status}")?;
-                            writeln!(output, "\n  {}", memory.summary)?;
-                        } else if project_root.is_some() {
-                            writeln!(output, " | no linked source\n  {}", memory.summary)?;
-                        } else {
-                            writeln!(output, "\n  {}", memory.summary)?;
+                if explain {
+                    use std::fmt::Write as _;
+                    let (mut cur, mode, trace) =
+                        vault.recall_curated_with_trace(&query, limit, Some(&mut engine))?;
+                    let source_statuses = if let Some(root) = &project_root {
+                        vault.guard_recall_sources(&mut cur, root)?
+                    } else {
+                        std::collections::HashMap::new()
+                    };
+                    let mut output = format!("Recall mode: {mode}\n");
+                    for memory in &cur {
+                        if let Some(hit) = trace.get(&memory.memory_id) {
+                            write!(output, "M:{} {}", memory.memory_id, memory.subject)?;
+                            if let Some(rank) = hit.lexical_rank {
+                                write!(output, " | lexical rank {rank}")?;
+                            }
+                            if let Some(rank) = hit.semantic_rank {
+                                write!(output, " | semantic rank {rank}")?;
+                            }
+                            if let Some(status) = source_statuses.get(&memory.memory_id) {
+                                write!(output, " | {status}")?;
+                                writeln!(output, "\n  {}", memory.summary)?;
+                            } else if project_root.is_some() {
+                                writeln!(output, " | no linked source\n  {}", memory.summary)?;
+                            } else {
+                                writeln!(output, "\n  {}", memory.summary)?;
+                            }
                         }
                     }
+                    for event in &cap {
+                        writeln!(
+                            output,
+                            "C:{} | captured text match | {}: {}",
+                            event.event_id, event.role, event.text
+                        )?;
+                    }
+                    if cur.is_empty() && cap.is_empty() {
+                        output.push_str("(no matches)\n");
+                    }
+                    let output = memorycore::format::fit_token_budget(
+                        &output,
+                        tokens.unwrap_or(DEFAULT_RECALL_TOKENS),
+                    );
+                    vault.observe_retrieval("cli_recall", &mode, &output, started);
+                    print!("{output}");
+                } else {
+                    let (mut cur, mode) = vault.recall_curated(&query, limit, Some(&mut engine))?;
+                    if let Some(root) = &project_root {
+                        vault.guard_recall_sources(&mut cur, root)?;
+                    }
+                    let output =
+                        memorycore::format::recall_packet(&query, &mode, &cur, &cap, tokens);
+                    vault.observe_retrieval("cli_recall", &mode, &output, started);
+                    print!("{output}");
                 }
-                for event in &cap {
-                    writeln!(
-                        output,
-                        "C:{} | captured text match | {}: {}",
-                        event.event_id, event.role, event.text
-                    )?;
-                }
-                if cur.is_empty() && cap.is_empty() {
-                    output.push_str("(no matches)\n");
-                }
-                print!("{}", memorycore::format::fit_token_budget(&output, tokens));
-            } else {
-                let (mut cur, mode) = vault.recall_curated(&query, limit, Some(&mut engine))?;
-                if let Some(root) = &project_root {
-                    vault.guard_recall_sources(&mut cur, root)?;
-                }
-                print!("{}", format_recall_text(&query, &mode, &cur, &cap, tokens));
             }
         }
         Command::Save {
@@ -709,6 +745,10 @@ fn run(cli: Cli) -> McResult<std::process::ExitCode> {
             }
         }
         Command::Review(args) => return args.execute(&home),
+        Command::Metrics { project } => {
+            let root = project.unwrap_or(std::env::current_dir()?);
+            println!("{}", memorycore::review::metrics(&home, &root)?);
+        }
         Command::Browse {
             project,
             topic,
@@ -1016,19 +1056,43 @@ fn run_workstation(home: Home, command: WorkstationCommand) -> McResult<std::pro
             max_files,
         } => {
             let _lock = acquire_daemon_lock(&home.state_dir().join("daemon.lock"))?;
+            let mut failures = 0;
+            let mut recoveries = 0u64;
+            let mut cycles = 0u64;
             loop {
-                let mut cfg = home.load_config()?;
-                let summary = run_capture_and_consolidation(&home, &mut cfg, max_files, None)?;
-                let mut status = serde_json::to_value(&summary)?;
-                let briefs = compile_all_briefs(&home, &cfg);
-                status["brief_refresh_ok"] = serde_json::json!(briefs.is_ok());
-                atomic_write(
-                    &home.state_dir().join("daemon-status.json"),
-                    &serde_json::to_vec_pretty(&status)?,
-                )?;
+                let started = std::time::Instant::now();
+                let path = home.state_dir().join("daemon-status.json");
+                let cycle = (|| -> McResult<()> {
+                    let mut cfg = home.load_config()?;
+                    let summary = run_capture_and_consolidation(&home, &mut cfg, max_files, None)?;
+                    recoveries += u64::from(summary.rotation_recovered);
+                    let mut status = serde_json::to_value(&summary)?;
+                    let briefs = compile_all_briefs(&home, &cfg);
+                    status["brief_refresh_ok"] = serde_json::json!(briefs.is_ok());
+                    status["schema_version"] = 1.into();
+                    status["cycle_ms"] = (started.elapsed().as_millis() as u64).into();
+                    status["cycles_since_start"] = (cycles + 1).into();
+                    status["cursor_repairs_since_start"] = recoveries.into();
+                    status["completed_at"] = memorycore::utc_now().into();
+                    let bytes = serde_json::to_vec_pretty(&status)?;
+                    atomic_write(&path, &bytes)?;
+                    if once {
+                        println!("{}", String::from_utf8(bytes)?);
+                        briefs?;
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = cycle {
+                    if once || failures >= 2 {
+                        return Err(error);
+                    }
+                    failures += 1;
+                    std::thread::sleep(Duration::from_secs(5 * failures));
+                    continue;
+                }
+                failures = 0;
+                cycles += 1;
                 if once {
-                    println!("{}", serde_json::to_string_pretty(&status)?);
-                    briefs?;
                     break;
                 }
                 std::thread::sleep(Duration::from_secs(interval.clamp(5, 300)));

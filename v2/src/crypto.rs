@@ -358,7 +358,14 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> McResult<()> {
         path.file_name().and_then(|s| s.to_str()).unwrap_or("mc"),
         uuid::Uuid::new_v4().simple()
     ));
-    fs::write(&tmp, bytes)?;
+    use std::io::Write;
+    let mut file = File::create_new(&tmp)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(error.into());
+    }
     if let Err(e) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(e.into());

@@ -38,11 +38,11 @@ pub fn brief_memories(
                 if linked.query_row([&vault.scope, &memory.memory_id], |row| {
                     row.get::<_, bool>(0)
                 })? {
-                    memory.subject = "Source-linked memory".to_owned();
-                    memory.summary = format!(
-                        "Check the current evidence with `mc inspect M:{}` before relying on this entry.",
-                        memory.memory_id
-                    );
+                    memory.subject = "Source-linked".to_owned();
+                    memory.summary = format!("`mc inspect M:{}`", memory.memory_id);
+                } else {
+                    let date = memory.updated_at.get(..10).unwrap_or("undated");
+                    memory.subject = format!("Unlinked {date}: {}", memory.subject);
                 }
             }
         }
@@ -125,16 +125,14 @@ fn compile_project_brief_locked(home: &Home, proj: &ProjectEntry) -> McResult<Br
             "# MemoryCore Brief: {name}\nNo curated memories yet. Save durable decisions via `mc save -s \"...\" -m \"...\"`; deep search via `mc recall \"...\"`.\n"
         )
     } else {
-        let mut body = format_brief_text(
+        format_brief_text(
             name,
             &pinned,
             &recent,
             &[],
             pending_count,
             latest_cfg.brief_max_tokens,
-        );
-        body.push_str("\n*Deep search: `mc recall \"<query>\"` | Save decision: `mc save -s \"<subject>\" -m \"<summary>\"`*\n");
-        body
+        )
     };
 
     let rendered = fit_token_budget(&rendered, latest_cfg.brief_max_tokens);

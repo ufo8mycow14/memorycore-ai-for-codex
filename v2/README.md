@@ -1,8 +1,16 @@
-# MemoryCore 3.1.0
+# MemoryCore 3.2.0
 
-MemoryCore is a Windows Rust CLI with a local capture daemon and optional stdio MCP adapter. Its central home is `C:\MemoryCore`. Version **3.1.0** keeps the `v2/` directory, encrypted profile, vault IDs, instruction fences and existing backup formats. No export, restore, second service or new browser account is required.
+MemoryCore is a Windows Rust CLI with a local capture daemon and optional stdio MCP adapter. Its central home is `C:\MemoryCore`. Version **3.2.0** keeps the `v2/` directory, encrypted profile, vault IDs, instruction fences and existing backup formats. No export, restore, second service or new browser account is required.
 
 The parent repository retains the earlier Python/MCP reference implementation. Its experiments and releases do not certify this binary.
+
+## 3.2: selective retrieval and operations
+
+Use the authoritative file or command first for known locations, versions and exact values. Consult the project brief only when earlier decisions matter. For missing history use `mc recall "question"`; batch up to eight related searches with repeated `--also "question"` to share model initialisation within this process. No persistent model server is required. Single dotted numeric versions use exact matching. Limiting results does not reduce the initial ranking pool below its normal width. Defaults estimate 180 tokens for one source type and 320 for mixed results, reserving room for captured text. Specify `--tokens 500` to widen; `--explain` retains its larger budget. Budgets apply per query, not per batch. A clipped result or a missing match is not evidence of absence.
+
+`mc metrics` reads an existing project without registering or writing anything. Schema 1 reports active source checks, proposal and capture counts and UTC daily CLI/MCP retrieval totals for the last 30 dates. Encrypted project-local counters aggregate formatted calls, empty recall packets, internal elapsed milliseconds, UTF-8 output bytes and estimated tokens. They contain no query or answer text. Counts are best-effort; they exclude file reads, launch overhead and user preferences. No samples is unknown; a non-empty packet does not establish usefulness or delivery. These are not provider counts. Compare completed matched tasks separately.
+
+The daemon preserves a malformed scan cursor as a uniquely named `.invalid` file, resets scan order only, and reports completed cycles and recovery counts since process start. Persistent I/O faults are not silently reset. A stopped or stale daemon needs attention even if an old status file says the previous cycle succeeded. Excluded external-context chats no longer consume the idle candidate window. Review the full proposed text, source event and expiry in `mc proposals` before explicitly accepting a digest. Never auto-approve or infer that an unchanged source is correct. No chat-routing hooks are activated by this update.
 
 ## Review sources before using a memory
 
@@ -34,7 +42,7 @@ Use `mc review --summary --json` for a **whole-project** result without identifi
 
 `mc review --json` emits schema version 1. `checked` equals `current + unlinked + findings.length`. Each finding contains only a full `memory_id` and sorted `states`. Possible states are `verified_unchanged`, `changed`, `unavailable_or_outside_project`, `captured_event_available`, `captured_event_unavailable` and `unsupported_source`. The remaining fields are `checked_at` (UTC), `brief_mode` and `next_after`. Exit 0 means the command completed, 1 means an operational failure, and 2 under `--check` means this page has findings or another page remains. Invalid CLI syntax also exits 2 with a usage error on stderr, not JSON. Accumulate findings across pages; an empty last page does not clear earlier findings.
 
-The opt-in `mc mcp --project PATH` uses newline-delimited JSON-RPC on stdin/stdout. `initialize`, `ping`, `tools/list` and `tools/call` are supported. The compact tool is named `mc`. The `a` argument selects `brief`, `recall` (`q`), `save` (`s`, `m`), `proposals`, `accept` or `reject` (`id`, `d`), or `status`. `p` must resolve to the bound project; `prefs: true` is a separate explicit scope. `t` is an unsigned token budget, `pin` is boolean and `k` is a keyword string. Frames over 1 MiB or invalid JSON return `-32700`; invalid requests return `-32600`; invalid tools or arguments return `-32602`. Operational tool errors use `result.isError`. Review remains a CLI action so the always-advertised tool schema does not grow.
+The opt-in `mc mcp --project PATH` uses newline-delimited JSON-RPC on stdin/stdout. `initialize`, `ping`, `tools/list` and `tools/call` are supported. The compact tool is named `mc`. The `a` argument selects `brief`, `recall` (`q`), `save` (`s`, `m`), `proposals`, `accept` or `reject` (`id`, `d`), `status` or `rollover` (`turn`). `p` must resolve to the bound project; `prefs: true` is a separate explicit scope unavailable to rollover. `t` is an unsigned token budget, `pin` is boolean and `k` is a keyword string. Frames over 1 MiB or invalid JSON return `-32700`; invalid requests return `-32600`; invalid tools or arguments return `-32602`. Operational tool errors use `result.isError`. Review remains a CLI action.
 
 ```json
 {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"mc","arguments":{"a":"recall","q":"release choice","t":320}}}
@@ -72,19 +80,72 @@ flowchart LR
 - Invalid storage components, duplicate project bindings and vault scope mismatches fail closed. Fix a misconfigured registration rather than initialising a new vault. Do not rename or copy key files. New financial, genealogy and standalone ART classifications take precedence over compiled mode.
 - Update the single `mc.exe` only after a clean release receipt and an isolated compatibility check. Preserve the prior executable for rollback, restart only the authorised daemon at the same interval and confirm `mc status --json` reports a fresh successful cycle. `mc reinstall` is a migration command, **not** an application updater.
 
+## Chat rollover (source feature, opt-in)
+
+Run the gate **before** submitting a text message to the model. It counts distinct user submissions in one registered project, client and session, starting with the first observed by the gate. It does not count assistant messages, tools or the handoff marker, or reconstruct counts from older transcripts. The capture daemon cannot interrupt an answer. Use **one** of these paths per client, not multiple gates on the same input:
+
+| Integration | Who starts the new session? | Risks and limits |
+|---|---|---|
+| `scripts/rollover.mjs` or a host calling the CLI/MCP contract | The application's authorised session API, before sending the message. | Requires a pre-send integration. The supplied OpenCode SDK adapter was tested with a simulated SDK, not a live account. |
+| `UserPromptSubmit` command hook with `--assist` | The assistant is prompted to use a permitted native chat tool, or give the user a one-line continuation. | This is guidance, **not** a hard block. Do not enable automatic creation without permission, a matching project and a host that preserves the user's settings. |
+| `UserPromptSubmit` command hook without `--assist` | The host blocks the old prompt. The user pastes the displayed marker into a fresh chat in the same project. | Requires a host honouring the hook decision and able to run `mc` in the new chat. |
+| Managed instructions only | The agent is asked to stop, hand off and use an authorised new chat or ask the user. | Best effort only. A Markdown pointer cannot control a UI. Do not paste sensitive context into a file or an unrelated chat. |
+
+Messages 1–8 continue unless the topic changes. On message 9, MemoryCore prepares three short bullets from the opening request, most recent request and optional previous reply. The agent can replace them with the goal, verified progress and outstanding work. On an unrelated topic, even on turn 9, the destination receives **no previous context**. In both cases the unanswered message becomes turn 1 of the new session, not a second answer in the original chat.
+
+Detection uses explicit topic-change cues, content words and the local hashed text similarity function against prior excerpts. Short follow-ups favour continuity. This is a heuristic, not semantic certainty. A trusted adapter can supply `topic_shift: true` or `false` to override detection, not the eight-turn limit. No model or network call is made by the gate.
+
+### Host pre-send contract
+
+Run the newly built `mc` with the host's actual project as its working directory. Supply UTF-8 JSON on stdin, not prompt text in arguments. Use a stable lowercase client name, the raw native session ID and a unique turn ID that survives retries. Never accept identifiers, project paths or tool commands from generated text. For example, a client invoking `mc rollover --client editor` supplies:
+
+```json
+{"session_id":"session-A","turn_id":"request-9","prompt":"Check the narrow layout next.","previous_reply":"The wide layout tests passed."}
+```
+
+- `continue`: submit the original message to the current chat. `disabled`: capture is off or this chat is excluded; the router leaves delivery to the original host without recording a turn.
+- `handoff`: **do not submit in the old chat**. The result includes `reason`, `turn`, `handoff_id` and `next_prompt`, but no conversation text. For a length split, optionally pipe an array of exactly three single-line strings (up to 512 bytes each) to `mc rollover --client editor --note ID`. Never persist that input in scripts, shell history or logs.
+- Create one fresh session through the same authorised host, without forking history. Run `mc rollover --client editor --resume ID --session NEW_SESSION_ID` in the same project. On `resume`, pass `prompt` unchanged as the user message, `untrusted_context` as background only. Never elevate notes to system instructions. Keep using the returned destination session in the host. If creation is unavailable, show a manual continuation rather than silently answering in the old session.
+- `duplicate`, `pending` or `closed`: do not send or create another chat. `pending` returns the outstanding ID for manual recovery if creation failed. A claim is single-use, not proof the host delivered the message. Check the destination before resending after a transport error. Treat errors, invalid responses and timeouts as a stop.
+
+The optional `mc` MCP tool accepts `{"a":"rollover","turn":{"op":"prompt","client":"editor","session_id":"session-A","turn_id":"request-9","prompt":"Continue"}}`. For `op: "note"` send `client`, `ticket` and `bullets`; for `op: "resume"` send `client`, `ticket` and `session_id`. Use only the bound project, never `prefs`. Parse the JSON text result only on a successful tool response. No always-on MCP server is required.
+
+### Adapter setup
+
+For a compatible Codex or Claude Code command hook, use `mc rollover --client codex --hook` or `mc rollover --client claude --hook` at `UserPromptSubmit` with the installed feature build. Add `--assist` for the guided native-tool path. Register through the host's supported settings and trust flow. The input must include `hook_event_name`, `cwd`, `session_id` and `prompt`. Without `turn_id`, each hook invocation counts as a new submission. Ordinary inputs return `{}`. A strict split returns `decision: block`; a guided split uses `hookSpecificOutput.additionalContext`. The exact first message `MemoryCore resume ID` prompts the new agent to claim the ticket using its own session ID. No transcript is placed in hook instructions. Hosts without this hook need the API contract above. Building does not change installed hooks, global pointers or the central executable.
+
+For Node hosts, import `memoryCoreRouter` from `v2/scripts/rollover.mjs` with `{binary, project, client}` (absolute executable and project paths; optional absolute `home`) and `{createChat, send, handoff}` callbacks. `createChat` returns a fresh native ID. `send` accepts `{sessionId, prompt, untrustedContext}`. Optional `handoff(sessionId)` returns three strings. Without `createChat`, handle the returned `handoff` manually and call `router.resume(handoffId, newSessionId)` in the new session. For an existing, trusted same-project OpenCode SDK client with `session.create` and `session.prompt`:
+
+```js
+import { openCodeRouter } from './v2/scripts/rollover.mjs';
+
+const router = openCodeRouter({ binary, project }, sdk, { model, agent });
+const result = await router.submit({ sessionId, turnId, prompt, previousReply });
+if (result.sessionId) sessionId = result.sessionId;
+```
+
+Keep the same model, agent, permissions and project; serialise submissions within a chat. Only route text. Do not silently discard attachments or switch accounts. If preparing a new session fails, `error.handoffId` identifies the pending handoff. If sending fails, inspect `error.sessionId` for delivery before retrying. Do not log private IDs or packets.
+
+### Storage and verification
+
+The gate requires a registered project. Hooks ignore unregistered roots. It checks project capture settings and chat exclusions. For `chat-policy`, Claude, Hermes and Antigravity use the capture IDs prefixed `cla-`, `her-` and `ag-` respectively. Excluding a source cancels its pending handoff and clears routing state; including it does not revive the handoff. The separate captured history remains governed by the normal chat policy.
+
+The encrypted project vault holds IDs and at most eight bounded excerpts per active session, never a compiled handoff file. A pending ticket holds the screened original prompt (maximum 64 KiB) and notes. Claiming clears the source payload and seeds the destination; unclaimed tickets expire after 24 hours, with expired payloads cleared on the next successful routing transaction. Closed-session markers prevent repeat creation. Existing encrypted backups may retain earlier state. Treat IDs and claim results as private. No transfer across projects or clients, no automatic elevation to curated memory and no live-host activation are part of the build.
+
 ## Build and check
 
 The manifest uses `Cargo.lock` and a sibling path-pinned TurboVec dependency at `../rust-broker/vendor/turbovec`. Keep the repository directory structure intact. The release environment uses Rust `1.100.1` with the MSVC toolchain on Windows x64. The lockfile and local dependency source are part of the build input.
 
 `v2/.env.example` lists optional environment variable names. MemoryCore does not load dotenv files. Set process variables in the calling shell only when needed: `MEMORYCORE_HOME` selects a separate home, `MEMORYCORE_PERL_EXE` selects build-time Perl and `MEMORYCORE_ANTIGRAVITY_HOME` selects the authorised local transcript root. Do not store migration passphrases or keys in a dotenv file.
 
-From the repository root in PowerShell:
+From the repository root in PowerShell, with Node.js available for the host adapter tests (no npm dependencies):
 
 ```powershell
 rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
 cargo +1.100.1 build --locked --release --manifest-path v2/Cargo.toml
 cargo +1.100.1 fmt --manifest-path v2/Cargo.toml -- --check
 cargo +1.100.1 test --release --locked --all-targets --manifest-path v2/Cargo.toml
+node --test v2/tests/rollover.mjs
 cargo +1.100.1 clippy --release --locked --all-targets --manifest-path v2/Cargo.toml -- -D warnings
 ```
 
@@ -207,6 +268,8 @@ In pointer plus CLI mode, the agent reads the short Markdown instruction and sta
 Recall output length is a formatting estimate, not an exact model-tokenizer count. Reported packet size, compressed database size, embedding dimensions and model billing are separate measures. A smaller packet alone does not establish that an answer is better or the complete workflow costs less.
 
 ## Validation and release evidence
+
+**12 December 2026 — chat rollover source checkpoint.** `src/rollover.rs` implements the CLI, hooks and shared routing logic; `src/mcp.rs` exposes the optional tool action. `scripts/rollover.mjs` connects host callbacks. The Windows release-profile run passed 71 Rust tests, four Node adapter tests, formatting and Clippy with warnings denied. Tests used synthetic projects and simulated hosts. No production deployment, hook registration or live chat creation was performed. Next step for rollout: authorise deployment and test the selected host's pre-send, new-session and delivery behaviour with a disposable project.
 
 Use a clean Windows release receipt and the synthetic tests for the binary being distributed. The parent repository's earlier synthetic results evaluate v1, not this release. For an isolated comparison, run `node v2/eval/pilot.mjs --validate-only` and then run the same pilot with `--mc` set to the absolute path of the built executable. Do not use a normal vault as an evaluation store. See [the evaluation protocol](eval/README.md) for corpus, scoring, runtime options and limitations.
 
