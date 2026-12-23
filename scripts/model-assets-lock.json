@@ -4,7 +4,7 @@
     "memorycore-ai/minilm-l6-range7": {
       "derived_from": "Xenova/ms-marco-MiniLM-L-6-v2",
       "license": "Apache-2.0",
-      "recipe": "onnxruntime-1.29.0/onnx-1.19.1/dynamic-qint8-per-channel-reduce-range-MatMul-Gemm",
+      "recipe": "onnxruntime-1.29.0/onnx-1.23.2/dynamic-qint8-per-channel-reduce-range-MatMul-Gemm",
       "asset_overrides": {
         "onnx/model.onnx": "5aab5803d40a4b52fea5d41b3239bb11ad487cf7fc793bb15f4482b7d295befd"
       }
