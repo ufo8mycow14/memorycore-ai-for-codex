@@ -641,6 +641,21 @@ pub fn restore_pack(
         let raw_rel = entry.path()?.to_string_lossy().replace('\\', "/");
         let rel = normalize_archive_path(&raw_rel)?;
         let declared_size = entry.header().size()?;
+        // Defense-in-depth against tar PAX size-header parser differentials (cf. RUSTSEC-2026-0068).
+        if let Some(exts) = entry.pax_extensions()? {
+            for ext in exts {
+                let ext = ext?;
+                if ext.key_bytes() == b"size" {
+                    let pax_size = std::str::from_utf8(ext.value_bytes())
+                        .ok()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .ok_or("mcpack contains invalid PAX size header")?;
+                    if pax_size != declared_size {
+                        return Err(format!("mcpack PAX size mismatch for {rel}").into());
+                    }
+                }
+            }
+        }
         unpacked_bytes = unpacked_bytes
             .checked_add(declared_size)
             .ok_or("mcpack content size overflow")?;
@@ -652,8 +667,10 @@ pub fn restore_pack(
             return Err("mcpack contents exceed safety limits or contain duplicate paths".into());
         }
         let mut buf = Vec::new();
-        entry.read_to_end(&mut buf)?;
-        if buf.len() as u64 != declared_size {
+        (&mut entry)
+            .take(MAX_ARCHIVE_ENTRY_BYTES + 1)
+            .read_to_end(&mut buf)?;
+        if buf.len() as u64 > MAX_ARCHIVE_ENTRY_BYTES || buf.len() as u64 != declared_size {
             return Err(format!("mcpack entry size mismatch for {rel}").into());
         }
         files.insert(rel, buf);
@@ -1816,5 +1833,65 @@ mod tests {
     #[cfg(windows)]
     fn fake_path(root: &Path, name: &str) -> String {
         root.join(name).to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn restore_rejects_mismatched_pax_size_header() {
+        let tmp = std::env::temp_dir().join(format!("mc-pax-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let archive_path = tmp.join("forged.mcpack");
+        {
+            let mut tar_bytes = Vec::new();
+            {
+                let mut builder = tar::Builder::new(&mut tar_bytes);
+                let payload = b"hello";
+                // Write a PAX extended header claiming size=999 while the ustar header claims size=5.
+                let pax_kv = b"12 size=999\n";
+                let mut pax_hdr = tar::Header::new_ustar();
+                pax_hdr.set_entry_type(tar::EntryType::XHeader);
+                pax_hdr.set_size(pax_kv.len() as u64);
+                pax_hdr.set_cksum();
+                builder
+                    .append_data(&mut pax_hdr, "PaxHeaders.0/a.txt", &pax_kv[..])
+                    .unwrap();
+
+                let mut hdr = tar::Header::new_ustar();
+                hdr.set_entry_type(tar::EntryType::Regular);
+                hdr.set_size(payload.len() as u64);
+                hdr.set_cksum();
+                builder
+                    .append_data(&mut hdr, "a.txt", &payload[..])
+                    .unwrap();
+                builder.finish().unwrap();
+            }
+            let file = fs::File::create(&archive_path).unwrap();
+            let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            gz.write_all(&tar_bytes).unwrap();
+            gz.finish().unwrap();
+        }
+        let target = Home::open(tmp.join("dest")).unwrap();
+        let err = restore_pack(
+            &archive_path,
+            &target,
+            &RestoreOptions {
+                passphrase: "synthetic-passphrase",
+                remaps: &[],
+                apply: false,
+                restore_workstation: false,
+                recreate_project_dirs: false,
+                target_user_home: None,
+                sync_adapters: false,
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.to_lowercase().contains("pax size")
+                || err.to_lowercase().contains("size mismatch")
+                || err.to_lowercase().contains("unexpected")
+                || err.to_lowercase().contains("eof"),
+            "unexpected error: {err}"
+        );
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

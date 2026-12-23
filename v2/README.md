@@ -1,8 +1,15 @@
-# MemoryCore 3.2.0
+# MemoryCore 3.3.0
 
-MemoryCore is a Windows Rust CLI with a local capture daemon and optional stdio MCP adapter. Its central home is `C:\MemoryCore`. Version **3.2.0** keeps the `v2/` directory, encrypted profile, vault IDs, instruction fences and existing backup formats. No export, restore, second service or new browser account is required.
+MemoryCore is a Windows Rust CLI with a local capture daemon and optional stdio MCP adapter. Its central home is `C:\MemoryCore`. Version **3.3.0** (source release candidate; live installed daemon stays on `3.2.0` until explicitly cut over) keeps the `v2/` directory, encrypted profile, vault IDs, instruction fences and existing backup formats. No export, restore, second service or new browser account is required.
 
 The parent repository retains the earlier Python/MCP reference implementation. Its experiments and releases do not certify this binary.
+
+## 3.3: chat discovery, pagination, XML capture filtering and archive hardening
+
+- **`mc chats [--client NAME] [--limit N] [--offset N] [--json]`** lists captured chat metadata (`client`, `chat_id`, `event_count`, `visible_turns`, `last_activity_at`, `excluded`) without message payloads so `mc chat-policy` IDs are discoverable without inspecting SQLite directly.
+- **`--offset N`** is now available on `mc list` and `mc browse` (topic summaries, filtered reviewed memories, captured search and recent captured browsing).
+- **XML boilerplate filtering:** `capture.rs` strips host-injected line-start framing blocks (`<environment_context>`, `<INSTRUCTIONS>` + preceding `# AGENTS.md instructions` line, `<AGENTS.md instructions>`, `<skill>`, `<permissions instructions>`, `<collaboration_mode>`, `<user_instructions>`, `<recommended_plugins>`, `<SYSTEM_MESSAGE>`, `<subagent_notification>`, `<turn_aborted>`, `<CONTEXT_SUMMARY>`) from user turns while preserving inline prose mentions and assistant replies.
+- **Archive restore hardening:** `migrate.rs` validates tar PAX `size` headers against base entry sizes and bounds reads with `take(MAX_ARCHIVE_ENTRY_BYTES + 1)` as defense-in-depth (note `tar 0.4.46` already includes the `RUSTSEC-2026-0068` fix from `0.4.45`).
 
 ## 3.2: selective retrieval and operations
 

@@ -434,6 +434,16 @@ impl Vault {
         kind_filter: Option<&str>,
         limit: usize,
     ) -> McResult<Vec<TopicGroup>> {
+        self.browse_topics_page(filter, kind_filter, limit, 0)
+    }
+
+    pub fn browse_topics_page(
+        &self,
+        filter: Option<&str>,
+        kind_filter: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> McResult<Vec<TopicGroup>> {
         let filter = filter.unwrap_or("").trim().to_lowercase();
         let kind_filter = kind_filter.unwrap_or("").trim().to_lowercase();
         let limit = limit.clamp(1, 100);
@@ -448,16 +458,19 @@ impl Vault {
                         ELSE trim(replace(replace(keywords,';',','),'|',','))
                     END AS topic
                     FROM memories WHERE scope=? AND status=0
-                 ) GROUP BY topic ORDER BY lower(topic),topic LIMIT ?",
+                 ) GROUP BY topic ORDER BY lower(topic),topic LIMIT ? OFFSET ?",
             )?;
             let groups = stmt
-                .query_map(params![self.scope, limit as i64], |row| {
-                    Ok(TopicGroup {
-                        topic: row.get(0)?,
-                        memory_count: row.get::<_, i64>(1)? as usize,
-                        memories: Vec::new(),
-                    })
-                })?
+                .query_map(
+                    params![self.scope, limit as i64, i64::try_from(offset)?],
+                    |row| {
+                        Ok(TopicGroup {
+                            topic: row.get(0)?,
+                            memory_count: row.get::<_, i64>(1)? as usize,
+                            memories: Vec::new(),
+                        })
+                    },
+                )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             return Ok(groups);
         }
@@ -468,7 +481,7 @@ impl Vault {
                AND (?='' OR instr(lower(keywords), ?) > 0)
                AND (?='' OR lower(kind)=?)
              ORDER BY pinned DESC, updated_at DESC, memory_id
-             LIMIT ?",
+             LIMIT ? OFFSET ?",
         )?;
         let memories = stmt
             .query_map(
@@ -478,7 +491,8 @@ impl Vault {
                     filter,
                     kind_filter,
                     kind_filter,
-                    limit as i64
+                    limit as i64,
+                    i64::try_from(offset)?
                 ],
                 map_memory,
             )?

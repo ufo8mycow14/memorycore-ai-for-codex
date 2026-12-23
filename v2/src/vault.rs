@@ -43,6 +43,16 @@ pub struct CaptureMatch {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatSummary {
+    pub client: String,
+    pub chat_id: String,
+    pub event_count: usize,
+    pub visible_turns: usize,
+    pub last_activity_at: String,
+    pub excluded: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecallTrace {
     pub lexical_rank: Option<usize>,
     pub semantic_rank: Option<usize>,
@@ -1015,10 +1025,65 @@ impl Vault {
         Ok(inserted)
     }
 
+    /// List captured chat metadata (no message payloads) for `mc chat-policy` discovery.
+    pub fn list_chats(
+        &self,
+        client_filter: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> McResult<Vec<ChatSummary>> {
+        let limit = limit.clamp(1, 200);
+        let client_filter = client_filter.unwrap_or("").trim().to_ascii_lowercase();
+        let mut stmt = self.conn.prepare(
+            "SELECT e.client, e.chat_id,
+                    COUNT(*) AS event_count,
+                    SUM(CASE WHEN e.visible=1 AND e.role IN ('user','assistant') THEN 1 ELSE 0 END) AS visible_turns,
+                    MAX(e.observed_at) AS last_activity_at,
+                    COALESCE(cp.excluded, 0) AS excluded
+             FROM capture_events e
+             LEFT JOIN chat_policy cp ON cp.client = e.client AND cp.chat_id = e.chat_id
+             WHERE (? = '' OR lower(e.client) = ?)
+             GROUP BY e.client, e.chat_id
+             ORDER BY last_activity_at DESC, e.client ASC, e.chat_id ASC
+             LIMIT ? OFFSET ?",
+        )?;
+        let rows = stmt
+            .query_map(
+                params![
+                    client_filter,
+                    client_filter,
+                    i64::try_from(limit)?,
+                    i64::try_from(offset)?
+                ],
+                |r| {
+                    Ok(ChatSummary {
+                        client: r.get(0)?,
+                        chat_id: r.get(1)?,
+                        event_count: r.get::<_, i64>(2)?.max(0) as usize,
+                        visible_turns: r.get::<_, Option<i64>>(3)?.unwrap_or(0).max(0) as usize,
+                        last_activity_at: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                        excluded: r.get::<_, i64>(5)? != 0,
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub fn search_captured(
         &self,
         query: &str,
         limit: usize,
+        max_chars: usize,
+    ) -> McResult<Vec<CaptureMatch>> {
+        self.search_captured_page(query, limit, 0, max_chars)
+    }
+
+    pub fn search_captured_page(
+        &self,
+        query: &str,
+        limit: usize,
+        offset: usize,
         max_chars: usize,
     ) -> McResult<Vec<CaptureMatch>> {
         let limit = limit.min(100);
@@ -1028,6 +1093,9 @@ impl Vault {
         if let Some(identifier) = targeted_identifier_query(query) {
             let phrase = identifier_fts_phrase(&identifier);
             if !phrase.is_empty() {
+                let capped = limit.clamp(1, 20);
+                let target_total = offset.saturating_add(capped);
+                let scan = target_total.saturating_mul(16).min(4096) as i64;
                 let mut stmt = self.conn.prepare(
                     "SELECT e.event_id,e.chat_id,e.client,e.role,e.observed_at,e.body_gz,e.body_plain
                      FROM capture_fts f JOIN capture_events e ON e.event_id=f.event_id
@@ -1035,34 +1103,37 @@ impl Vault {
                        AND NOT EXISTS (SELECT 1 FROM chat_policy cp WHERE cp.client=e.client AND cp.chat_id=e.chat_id AND cp.excluded=1)
                      ORDER BY bm25(capture_fts), e.pk DESC LIMIT ?",
                 )?;
-                let rows =
-                    stmt.query_map(params![phrase, limit.clamp(1, 20) as i64 * 16], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, String>(3)?,
-                            r.get::<_, String>(4)?,
-                            r.get::<_, Option<Vec<u8>>>(5)?,
-                            r.get::<_, Option<String>>(6)?,
-                        ))
-                    })?;
+                let rows = stmt.query_map(params![phrase, scan], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, Option<Vec<u8>>>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                    ))
+                })?;
                 let mut out = Vec::new();
+                let mut matched = 0usize;
                 for row in rows {
                     let row = row?;
                     let full = decode_body(row.5.as_deref(), row.6.as_deref())?;
                     if contains_whole_identifier(&full, &identifier) {
-                        out.push(CaptureMatch {
-                            event_id: row.0,
-                            chat_id: row.1,
-                            client: row.2,
-                            role: row.3,
-                            observed_at: row.4,
-                            text: full.chars().take(max_chars).collect(),
-                        });
-                        if out.len() >= limit.clamp(1, 20) {
-                            break;
+                        if matched >= offset {
+                            out.push(CaptureMatch {
+                                event_id: row.0,
+                                chat_id: row.1,
+                                client: row.2,
+                                role: row.3,
+                                observed_at: row.4,
+                                text: full.chars().take(max_chars).collect(),
+                            });
+                            if out.len() >= capped {
+                                break;
+                            }
                         }
+                        matched += 1;
                     }
                 }
                 return Ok(out);
@@ -1088,19 +1159,22 @@ impl Vault {
                    WHERE cp.client=e.client AND cp.chat_id=e.chat_id AND cp.excluded=1
                )
              ORDER BY bm25(capture_fts), e.pk DESC
-             LIMIT ?",
+             LIMIT ? OFFSET ?",
         )?;
-        let rows = stmt.query_map(params![fts_q, limit as i64], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, Option<Vec<u8>>>(5)?,
-                r.get::<_, Option<String>>(6)?,
-            ))
-        })?;
+        let rows = stmt.query_map(
+            params![fts_q, i64::try_from(limit)?, i64::try_from(offset)?],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, Option<Vec<u8>>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                ))
+            },
+        )?;
         let mut out = Vec::new();
         for row in rows {
             let row = row?;
@@ -1119,6 +1193,18 @@ impl Vault {
     }
 
     pub fn recent_captured(&self, limit: usize, max_chars: usize) -> McResult<Vec<CaptureMatch>> {
+        self.recent_captured_page(limit, 0, max_chars)
+    }
+
+    pub fn recent_captured_page(
+        &self,
+        limit: usize,
+        offset: usize,
+        max_chars: usize,
+    ) -> McResult<Vec<CaptureMatch>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         let mut stmt = self.conn.prepare(
             "SELECT event_id,chat_id,client,role,observed_at,body_gz,body_plain
              FROM capture_events
@@ -1131,7 +1217,12 @@ impl Vault {
              ORDER BY observed_at DESC, pk DESC
              LIMIT ?",
         )?;
-        let scan = limit.saturating_mul(4).min(64) as i64;
+        // Scale scan window with offset+limit (bounded at 4096) so paginated browsing stays consistent
+        // while keeping the 2-rows-per-chat diversity filter.
+        let target_total = offset.saturating_add(limit);
+        let scan = target_total
+            .saturating_mul(4)
+            .clamp(limit.saturating_mul(4).min(64), 4096) as i64;
         let rows = stmt.query_map([scan], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -1144,27 +1235,31 @@ impl Vault {
             ))
         })?;
         let mut out = Vec::new();
-        let mut per_chat: HashMap<String, usize> = HashMap::new();
+        let mut seen_diverse = 0usize;
+        let mut per_chat: HashMap<(String, String), usize> = HashMap::new();
         for row in rows {
             let row = row?;
-            let count = per_chat.entry(row.1.clone()).or_insert(0);
+            let count = per_chat.entry((row.2.clone(), row.1.clone())).or_insert(0);
             if *count >= 2 {
                 continue;
             }
             *count += 1;
-            let full = decode_body(row.5.as_deref(), row.6.as_deref())?;
-            let clipped: String = full.chars().take(max_chars).collect();
-            out.push(CaptureMatch {
-                event_id: row.0,
-                chat_id: row.1,
-                client: row.2,
-                role: row.3,
-                observed_at: row.4,
-                text: clipped,
-            });
-            if out.len() >= limit {
-                break;
+            if seen_diverse >= offset {
+                let full = decode_body(row.5.as_deref(), row.6.as_deref())?;
+                let clipped: String = full.chars().take(max_chars).collect();
+                out.push(CaptureMatch {
+                    event_id: row.0,
+                    chat_id: row.1,
+                    client: row.2,
+                    role: row.3,
+                    observed_at: row.4,
+                    text: clipped,
+                });
+                if out.len() >= limit {
+                    break;
+                }
             }
+            seen_diverse += 1;
         }
         Ok(out)
     }

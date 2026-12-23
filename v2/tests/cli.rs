@@ -709,3 +709,129 @@ fn cli_entrypoint_commands_smoke() {
     }
     fs::remove_dir_all(fixture).unwrap();
 }
+
+#[test]
+fn chats_and_offset_pagination_work_without_exposing_payloads() {
+    let fixture = env::temp_dir().join(format!("mc-chats-{}", uuid::Uuid::new_v4()));
+    let home = fixture.join("home");
+    let project = fixture.join("proj");
+    fs::create_dir_all(&project).unwrap();
+    mc(&home, &project, &["init", "--apply"]);
+    mc(
+        &home,
+        &project,
+        &[
+            "save",
+            "-s",
+            "Alpha choice",
+            "-m",
+            "Synthetic alpha summary.",
+            "-k",
+            "alpha",
+        ],
+    );
+    mc(
+        &home,
+        &project,
+        &[
+            "save",
+            "-s",
+            "Beta choice",
+            "-m",
+            "Synthetic beta summary.",
+            "-k",
+            "beta",
+        ],
+    );
+    let list_p0 = mc(&home, &project, &["list", "--limit", "1", "--offset", "0"]);
+    let list_p1 = mc(&home, &project, &["list", "--limit", "1", "--offset", "1"]);
+    assert_ne!(list_p0, list_p1);
+    assert!(list_p0.contains("M:") && list_p1.contains("M:"));
+
+    let topic_p0 = mc(
+        &home,
+        &project,
+        &["browse", "--limit", "1", "--offset", "0"],
+    );
+    let topic_p1 = mc(
+        &home,
+        &project,
+        &["browse", "--limit", "1", "--offset", "1"],
+    );
+    assert!(topic_p0.contains("alpha") && topic_p1.contains("beta"));
+
+    mc(
+        &home,
+        &project,
+        &[
+            "ingest",
+            "--client",
+            "codex",
+            "--chat",
+            "chat-alpha",
+            "--role",
+            "user",
+            "--text",
+            "Secretive synthetic payload alpha",
+        ],
+    );
+    mc(
+        &home,
+        &project,
+        &[
+            "ingest",
+            "--client",
+            "claude",
+            "--chat",
+            "chat-beta",
+            "--role",
+            "user",
+            "--text",
+            "Secretive synthetic payload beta",
+        ],
+    );
+    let cap_p0 = mc(
+        &home,
+        &project,
+        &[
+            "browse", "--kind", "captured", "--limit", "1", "--offset", "0",
+        ],
+    );
+    let cap_p1 = mc(
+        &home,
+        &project,
+        &[
+            "browse", "--kind", "captured", "--limit", "1", "--offset", "1",
+        ],
+    );
+    assert_ne!(cap_p0, cap_p1);
+
+    let chats_json = mc(&home, &project, &["chats", "--json"]);
+    assert!(!chats_json.contains("Secretive synthetic payload"));
+    let chats: Vec<Value> = serde_json::from_str(&chats_json).unwrap();
+    assert_eq!(chats.len(), 2);
+
+    mc(
+        &home,
+        &project,
+        &[
+            "chat-policy",
+            "--client",
+            "codex",
+            "--chat",
+            "chat-alpha",
+            "--exclude",
+        ],
+    );
+    let filtered: Vec<Value> = serde_json::from_str(&mc(
+        &home,
+        &project,
+        &["chats", "--client", "codex", "--json"],
+    ))
+    .unwrap();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0]["chat_id"], "chat-alpha");
+    assert_eq!(filtered[0]["excluded"], true);
+
+    fs::remove_dir_all(fixture).unwrap();
+}

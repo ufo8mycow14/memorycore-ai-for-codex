@@ -205,8 +205,23 @@ enum Command {
         kind: Option<String>,
         #[arg(short, long, default_value_t = 12)]
         limit: usize,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
         #[arg(long, default_value_t = DEFAULT_RECALL_TOKENS)]
         tokens: usize,
+    },
+    /// List captured chat metadata (no message text) for chat-policy discovery
+    Chats {
+        #[arg(short, long)]
+        project: Option<PathBuf>,
+        #[arg(long)]
+        client: Option<String>,
+        #[arg(short, long, default_value_t = 25)]
+        limit: usize,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long)]
+        json: bool,
     },
     /// View or change capture and recall eligibility for one project's chat
     ChatPolicy {
@@ -229,6 +244,8 @@ enum Command {
         prefs: bool,
         #[arg(short, long, default_value_t = 15)]
         limit: usize,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
     },
     /// Recoverably forget a curated memory by ID
     Forget {
@@ -650,9 +667,10 @@ fn run(cli: Cli) -> McResult<std::process::ExitCode> {
             project,
             prefs,
             limit,
+            offset,
         } => {
             let (vault, name, root) = open_bound_vault(&home, project, prefs)?;
-            let mut rows = vault.list_memories(limit, 0)?;
+            let mut rows = vault.list_memories(limit, offset)?;
             if let Some(root) = &root {
                 vault.guard_recall_sources(&mut rows, root)?;
             }
@@ -754,6 +772,7 @@ fn run(cli: Cli) -> McResult<std::process::ExitCode> {
             topic,
             kind,
             limit,
+            offset,
             tokens,
         } => {
             use std::fmt::Write as _;
@@ -761,9 +780,9 @@ fn run(cli: Cli) -> McResult<std::process::ExitCode> {
             let mut output = String::new();
             if kind.as_deref() == Some("captured") {
                 let events = if let Some(query) = &topic {
-                    vault.search_captured(query, limit, 160)?
+                    vault.search_captured_page(query, limit, offset, 160)?
                 } else {
-                    vault.recent_captured(limit, 160)?
+                    vault.recent_captured_page(limit, offset, 160)?
                 };
                 if events.is_empty() {
                     output.push_str("No matching visible captured turns.\n");
@@ -776,7 +795,8 @@ fn run(cli: Cli) -> McResult<std::process::ExitCode> {
                     )?;
                 }
             } else {
-                let groups = vault.browse_topics(topic.as_deref(), kind.as_deref(), limit)?;
+                let groups =
+                    vault.browse_topics_page(topic.as_deref(), kind.as_deref(), limit, offset)?;
                 if groups.is_empty() {
                     output.push_str("No matching reviewed memories.\n");
                 } else if topic.is_none() && kind.is_none() {
@@ -806,6 +826,42 @@ fn run(cli: Cli) -> McResult<std::process::ExitCode> {
                 }
             }
             print!("{}", memorycore::format::fit_token_budget(&output, tokens));
+        }
+        Command::Chats {
+            project,
+            client,
+            limit,
+            offset,
+            json,
+        } => {
+            let (vault, name, _) = open_bound_vault(&home, project, false)?;
+            let chats = vault.list_chats(client.as_deref(), limit, offset)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&chats)?);
+            } else if chats.is_empty() {
+                println!("({name}: no matching captured chats)");
+            } else {
+                for chat in chats {
+                    let state = if chat.excluded {
+                        "excluded"
+                    } else {
+                        "included"
+                    };
+                    let last = chat
+                        .last_activity_at
+                        .get(..19)
+                        .unwrap_or(&chat.last_activity_at);
+                    println!(
+                        "{} {} [{}] events={} visible_turns={} last={}",
+                        chat.client,
+                        chat.chat_id,
+                        state,
+                        chat.event_count,
+                        chat.visible_turns,
+                        last
+                    );
+                }
+            }
         }
         Command::ChatPolicy {
             project,

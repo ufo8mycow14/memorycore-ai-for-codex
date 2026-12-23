@@ -787,6 +787,90 @@ fn ingest_codex_file(
     Ok((ins, if ins > 0 { Some(proj_root) } else { None }))
 }
 
+const INJECTED_USER_XML_TAGS: &[&str] = &[
+    "environment_context",
+    "INSTRUCTIONS",
+    "AGENTS.md instructions",
+    "skill",
+    "permissions instructions",
+    "collaboration_mode",
+    "user_instructions",
+    "recommended_plugins",
+    "SYSTEM_MESSAGE",
+    "subagent_notification",
+    "turn_aborted",
+    "CONTEXT_SUMMARY",
+];
+
+/// Strip host-injected XML framing blocks that begin at line start in user turns.
+/// Preserves inline prose mentions (e.g. `why does <skill> appear?`) and assistant replies.
+fn strip_injected_xml_boilerplate(text: &str) -> String {
+    let mut current = text.to_owned();
+    loop {
+        let mut changed = false;
+        let mut next = String::with_capacity(current.len());
+        let mut pos = 0usize;
+        while pos < current.len() {
+            let at_line_start = pos == 0 || current.as_bytes()[pos - 1] == b'\n';
+            if at_line_start {
+                let tail = &current[pos..];
+                let ws_len = tail
+                    .bytes()
+                    .take_while(|b| *b == b' ' || *b == b'\t')
+                    .count();
+                let after_ws = &tail[ws_len..];
+                // Strip leading `# AGENTS.md instructions for ...` heading immediately before `<INSTRUCTIONS>`.
+                if let Some(after_heading) = after_ws.strip_prefix("# AGENTS.md instructions")
+                    && let Some(nl) = after_heading.find('\n')
+                    && after_heading[nl + 1..]
+                        .trim_start()
+                        .starts_with("<INSTRUCTIONS")
+                    && after_heading[nl + 1..].contains("</INSTRUCTIONS>")
+                {
+                    pos += ws_len + "# AGENTS.md instructions".len() + nl + 1;
+                    changed = true;
+                    continue;
+                }
+                let mut matched_end = None;
+                for tag in INJECTED_USER_XML_TAGS {
+                    let open_prefix = format!("<{tag}");
+                    if let Some(after_name) = after_ws.strip_prefix(&open_prefix)
+                        && let Some(first_ch) = after_name.as_bytes().first().copied()
+                        && matches!(first_ch, b'>' | b' ' | b'\t' | b'\r' | b'\n')
+                        && let Some(open_gt) = after_name.find('>')
+                    {
+                        let body_start = pos + ws_len + open_prefix.len() + open_gt + 1;
+                        let close_tag = format!("</{tag}>");
+                        if let Some(close_rel) = current[body_start..].find(&close_tag) {
+                            let mut end = body_start + close_rel + close_tag.len();
+                            if current[end..].starts_with("\r\n") {
+                                end += 2;
+                            } else if current[end..].starts_with('\n') {
+                                end += 1;
+                            }
+                            matched_end = Some(end);
+                            break;
+                        }
+                    }
+                }
+                if let Some(end) = matched_end {
+                    pos = end;
+                    changed = true;
+                    continue;
+                }
+            }
+            let ch = current[pos..].chars().next().unwrap();
+            next.push(ch);
+            pos += ch.len_utf8();
+        }
+        current = next;
+        if !changed {
+            break;
+        }
+    }
+    current.trim().to_owned()
+}
+
 /// Strictly capture ONLY visible user/assistant turns + tiny tool-call name metadata (never raw tool dumps!).
 fn extract_codex_visible(
     row: &Value,
@@ -812,10 +896,16 @@ fn extract_codex_visible(
                 let bt = block.get("type").and_then(Value::as_str).unwrap_or("");
                 if matches!(bt, "input_text" | "output_text" | "text")
                     && let Some(text) = block.get("text").and_then(Value::as_str)
-                    && !text.trim().is_empty()
                 {
-                    let eid = sha256_str(&format!("{stream_id}:{pos}:{idx}"));
-                    out.push((eid, role.to_owned(), ts.to_owned(), text.to_owned(), false));
+                    let cleaned = if role == "user" {
+                        strip_injected_xml_boilerplate(text)
+                    } else {
+                        text.to_owned()
+                    };
+                    if !cleaned.trim().is_empty() {
+                        let eid = sha256_str(&format!("{stream_id}:{pos}:{idx}"));
+                        out.push((eid, role.to_owned(), ts.to_owned(), cleaned, false));
+                    }
                 }
             }
         }
@@ -1040,11 +1130,12 @@ fn ingest_antigravity_file(
             let kind = row.get("type").and_then(Value::as_str).unwrap_or("");
             let src = row.get("source").and_then(Value::as_str).unwrap_or("");
             if kind == "USER_INPUT" && src == "USER_EXPLICIT" {
-                if let Some(txt) = row.get("content").and_then(Value::as_str)
-                    && !txt.trim().is_empty()
-                {
-                    let eid = sha256_str(&format!("{stream_id}:{pos}:u"));
-                    events.push((eid, "user".into(), ts.to_owned(), txt.to_owned(), false));
+                if let Some(txt) = row.get("content").and_then(Value::as_str) {
+                    let cleaned = strip_injected_xml_boilerplate(txt);
+                    if !cleaned.is_empty() {
+                        let eid = sha256_str(&format!("{stream_id}:{pos}:u"));
+                        events.push((eid, "user".into(), ts.to_owned(), cleaned, false));
+                    }
                 }
             } else if kind == "PLANNER_RESPONSE" && src == "MODEL" {
                 let mut ext = false;
@@ -1175,7 +1266,12 @@ fn ingest_generic_jsonl(
                 .and_then(Value::as_str)
                 .unwrap_or("");
             if matches!(role, "user" | "assistant") && !ts.is_empty() {
-                let text = extract_text_field(&row);
+                let raw = extract_text_field(&row);
+                let text = if role == "user" {
+                    strip_injected_xml_boilerplate(&raw)
+                } else {
+                    raw
+                };
                 if !text.trim().is_empty() {
                     let eid = sha256_str(&format!("{stream_id}:{pos}"));
                     events.push((eid, role.to_owned(), ts.to_owned(), text, false));
@@ -1544,5 +1640,61 @@ mod tests {
         drop(vault);
         drop(home);
         fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[test]
+    fn codex_xml_boilerplate_is_stripped_without_losing_real_user_or_assistant_text() {
+        let mut events = Vec::new();
+        let injected_only = serde_json::json!({
+            "type": "response_item",
+            "timestamp": "2026-12-23T00:00:00Z",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": "<environment_context><cwd>C:\\demo</cwd></environment_context>"},
+                    {"type": "input_text", "text": "# AGENTS.md instructions for C:\\demo\n<INSTRUCTIONS>\nRule text.\n</INSTRUCTIONS>"},
+                    {"type": "input_text", "text": "<skill><name>demo</name></skill>"},
+                    {"type": "input_text", "text": "<SYSTEM_MESSAGE>internal</SYSTEM_MESSAGE>"}
+                ]
+            }
+        });
+        extract_codex_visible(&injected_only, "s1", 1, &mut events);
+        assert!(
+            events.is_empty(),
+            "expected boilerplate-only turns skipped: {events:?}"
+        );
+
+        let mixed_and_prose = serde_json::json!({
+            "type": "response_item",
+            "timestamp": "2026-12-23T00:00:01Z",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": "<environment_context><shell>pwsh</shell></environment_context>\nActual user request here."},
+                    {"type": "input_text", "text": "Why does <skill> show up in logs?"}
+                ]
+            }
+        });
+        extract_codex_visible(&mixed_and_prose, "s1", 2, &mut events);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].3, "Actual user request here.");
+        assert_eq!(events[1].3, "Why does <skill> show up in logs?");
+
+        let assistant = serde_json::json!({
+            "type": "response_item",
+            "timestamp": "2026-12-23T00:00:02Z",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [
+                    {"type": "output_text", "text": "<environment_context>quoted by assistant</environment_context>"}
+                ]
+            }
+        });
+        extract_codex_visible(&assistant, "s1", 3, &mut events);
+        assert_eq!(events.len(), 3);
+        assert!(events[2].3.contains("<environment_context>"));
     }
 }
