@@ -1,6 +1,6 @@
 # MemoryCore 3.3.0
 
-MemoryCore is a Windows Rust CLI with a local capture daemon and optional stdio MCP adapter. Its central home is `C:\MemoryCore`. Version **3.3.0** (source release candidate; live installed daemon stays on `3.2.0` until explicitly cut over) keeps the `v2/` directory, encrypted profile, vault IDs, instruction fences and existing backup formats. No export, restore, second service or new browser account is required.
+MemoryCore is a Windows Rust CLI with a local capture daemon and optional stdio MCP adapter. Its central home is `C:\MemoryCore`. Version **3.3.0** (installed live at `C:\MemoryCore\bin\mc.exe`, rollback `mc-3.2.0.rollback`) keeps the `v2/` directory, encrypted profile, vault IDs, instruction fences and existing backup formats. No export, restore, second service or new browser account is required.
 
 The parent repository retains the earlier Python/MCP reference implementation. Its experiments and releases do not certify this binary.
 
