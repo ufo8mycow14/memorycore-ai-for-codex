@@ -168,21 +168,42 @@ pub fn check_exact(raw: &[u8], media_type: &str) -> Result<()> {
     Ok(())
 }
 
+fn has_unbalanced_quotes(line: &str) -> bool {
+    if line.matches('"').count() % 2 == 1 {
+        return true;
+    }
+    // Mirror Python secret_redaction._has_unbalanced_quotes: ignore plain prose apostrophes inside words.
+    let bytes = line.as_bytes();
+    let mut single_quotes = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\'' {
+            let prev_alnum = i > 0 && bytes[i - 1].is_ascii_alphanumeric();
+            let next_alnum = i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphanumeric();
+            if !(prev_alnum && next_alnum) {
+                single_quotes += 1;
+            }
+        }
+    }
+    single_quotes % 2 == 1
+}
+
 pub fn redact(text: &str) -> Result<(String, usize)> {
     check_shape(text, MAX_TEXT)?;
     static EMPTY: OnceLock<Regex> = OnceLock::new();
-    ensure(!EMPTY.get_or_init(||Regex::new(r#"(?im)\b(?:password|passphrase|passwd|api[_ -]?key|client[_ -]?secret|access[_ -]?token|refresh[_ -]?token|session[_ -]?(?:token|cookie))[ \t]*["']?[ \t]*[:=][ \t]*$"#).unwrap()).is_match(text),"ambiguous multiline sensitive value")?;
+    ensure(!EMPTY.get_or_init(||Regex::new(r#"(?im)\b(?:password|passphrase|passwd|api[_ -]?key|client[_ -]?secret|access[_ -]?token|refresh[_ -]?token|session[_ -]?(?:token|cookie)|csrf[_ -]?token|otp|totp|pin|cvv|cvc|bsb|iban|routing[_ -]?number|bank[_ -]?account)[ \t]*["']?[ \t]*[:=][ \t]*$"#).unwrap()).is_match(text),"ambiguous multiline sensitive value")?;
     static BEGIN: OnceLock<Regex> = OnceLock::new();
     let begin =
-        BEGIN.get_or_init(|| Regex::new(r"-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----").unwrap());
+        BEGIN.get_or_init(|| Regex::new(r"(?i)-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----").unwrap());
     let mut projected = text.to_owned();
     let mut count = 0;
     while let Some(c) = begin.captures(&projected) {
         let m = c.get(0).unwrap();
-        let marker = format!("-----END {}-----", &c[1]);
-        let end = projected[m.end()..]
-            .find(&marker)
-            .map(|n| m.end() + n + marker.len())
+        let marker_upper = format!("-----END {}-----", c[1].to_ascii_uppercase());
+        let tail = &projected[m.end()..];
+        let end = tail
+            .to_ascii_uppercase()
+            .find(&marker_upper)
+            .map(|n| m.end() + n + marker_upper.len())
             .ok_or("incomplete private key")?;
         projected.replace_range(m.start()..end, "[REDACTED PRIVATE KEY]");
         count += 1;
@@ -200,8 +221,7 @@ pub fn redact(text: &str) -> Result<(String, usize)> {
         )?;
         let next = lines.get(i + 1).copied().unwrap_or("");
         ensure(
-            line.matches('"').count() % 2 == 0
-                && line.matches('\'').count() % 2 == 0
+            !has_unbalanced_quotes(line)
                 && !["\\", "|", ">", "|-", ">-", "|+", ">+"]
                     .iter()
                     .any(|s| line.trim_end().ends_with(s))
@@ -209,7 +229,9 @@ pub fn redact(text: &str) -> Result<(String, usize)> {
             "ambiguous multiline sensitive value",
         )?;
         out.push_str("[REDACTED SENSITIVE LINE]");
-        if line.ends_with('\n') {
+        if line.ends_with("\r\n") {
+            out.push_str("\r\n");
+        } else if line.ends_with('\n') {
             out.push('\n');
         }
         count += 1;

@@ -7,6 +7,11 @@ import threading
 import time
 
 from .knowledge_layer import canonical, checked
+from .native_mcp import unique_object
+
+
+def _reject_constant(value):
+    raise ValueError(f"unsupported JSON constant: {value}")
 
 
 class StdioPeer:
@@ -17,10 +22,14 @@ class StdioPeer:
             raise ValueError("invalid peer timeout")
         self.allowed_tools = frozenset(allowed_tools)
         self.timeout, self.sequence = timeout, 0
+        self._seq_lock = threading.Lock()
+        self._write_busy = threading.Lock()
         self.queue = queue.Queue(maxsize=16)
         self.closed = threading.Event()
-        self.process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        self.process = subprocess.Popen(
+            command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
         try:
@@ -39,7 +48,8 @@ class StdioPeer:
                 line = self.process.stdout.readline(1024 * 1024 + 1)
                 if not line or len(line) > 1024 * 1024:
                     break
-                self.queue.put(json.loads(line), timeout=1)
+                parsed = json.loads(line, object_pairs_hook=unique_object, parse_constant=_reject_constant)
+                self.queue.put(parsed, timeout=1)
         except (ValueError, OSError, queue.Full):
             pass
         finally:
@@ -48,12 +58,16 @@ class StdioPeer:
             except queue.Full:
                 pass
 
-    def _send(self, message):
+    def _send(self, message, *, timeout=None):
         data = canonical(message).encode() + b"\n"
         if len(data) > 65536:
             raise ValueError("peer request too large")
+        wait_limit = self.timeout if timeout is None else max(0.0, timeout)
+        if not self._write_busy.acquire(blocking=False):
+            raise ValueError("MCP peer write already in progress")
         finished = threading.Event()
         failures = []
+
         def write():
             try:
                 self.process.stdin.write(data)
@@ -62,9 +76,11 @@ class StdioPeer:
                 failures.append(True)
             finally:
                 finished.set()
+                self._write_busy.release()
+
         writer = threading.Thread(target=write, daemon=True)
         writer.start()
-        if not finished.wait(self.timeout):
+        if not finished.wait(wait_limit):
             self.process.terminate()
             raise ValueError("MCP peer write timed out")
         if failures:
@@ -74,15 +90,17 @@ class StdioPeer:
         self._send({"jsonrpc": "2.0", "method": method, "params": params})
 
     def request(self, method, params):
-        self.sequence += 1
-        mid = self.sequence
-        self._send({"jsonrpc": "2.0", "id": mid, "method": method, "params": params})
+        with self._seq_lock:
+            self.sequence += 1
+            mid = self.sequence
         deadline = time.monotonic() + self.timeout
+        self._send({"jsonrpc": "2.0", "id": mid, "method": method, "params": params}, timeout=self.timeout)
         while True:
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise ValueError("MCP peer timed out")
             try:
-                response = self.queue.get(timeout=max(0, deadline-time.monotonic()))
+                response = self.queue.get(timeout=remaining)
             except queue.Empty:
                 raise ValueError("MCP peer timed out") from None
             if response is None:
@@ -90,11 +108,14 @@ class StdioPeer:
             if not isinstance(response, dict) or response.get("jsonrpc") != "2.0":
                 raise ValueError("invalid MCP response")
             if "method" in response:
-                # Refuse server-initiated sampling, roots, elicitation and writes.
+                # Refuse server-initiated sampling, roots, elicitation and writes within remaining deadline.
                 if "id" in response:
-                    self._send({"jsonrpc": "2.0", "id": response["id"], "error": {"code": -32601, "message": "unsupported"}})
+                    self._send(
+                        {"jsonrpc": "2.0", "id": response["id"], "error": {"code": -32601, "message": "unsupported"}},
+                        timeout=max(0.0, deadline - time.monotonic()),
+                    )
                 continue
-            if response.get("id") != mid or "error" in response:
+            if response.get("id") != mid or "error" in response or "result" not in response:
                 raise ValueError("MCP peer response rejected")
             return checked(response["result"])
 
@@ -112,10 +133,13 @@ class StdioPeer:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(timeout=3)
+        self.reader.join(timeout=1)
         for stream in (self.process.stdin, self.process.stdout):
             if stream:
-                stream.close()
-        self.reader.join(timeout=1)
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
     def __enter__(self):
         return self

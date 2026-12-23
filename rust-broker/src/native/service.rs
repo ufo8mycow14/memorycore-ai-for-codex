@@ -310,10 +310,17 @@ pub fn command() -> Result<()> {
             .create_new(true)
             .open(&config.database)?;
         drop(file);
-        let conn = rusqlite::Connection::open(&config.database)?;
-        Database::unlock(&conn, config.key_env.as_deref())?;
-        let db = Database::initialize(conn)?;
-        Knowledge::initialize(&db)?;
+        let init_result = (|| -> Result<()> {
+            let conn = rusqlite::Connection::open(&config.database)?;
+            Database::unlock(&conn, config.key_env.as_deref())?;
+            let db = Database::initialize(conn)?;
+            Knowledge::initialize(&db)?;
+            Ok(())
+        })();
+        if let Err(err) = init_result {
+            let _ = std::fs::remove_file(&config.database);
+            return Err(err);
+        }
         println!("{{\"initialised\":true,\"synthetic_only\":true,\"automatic_dispatch\":false}}");
         return Ok(());
     }

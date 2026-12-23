@@ -3,5 +3,29 @@
 *.rs text eol=lf
 *.md text eol=lf
 *.yml text eol=lf
+*.yaml text eol=lf
 *.toml text eol=lf
 *.json text eol=lf
+*.sh text eol=lf
+*.txt text eol=lf
+*.svg text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.zip binary
+*.tar binary
+*.gz binary
+*.bz2 binary
+*.xz binary
+*.zst binary
+*.bundle binary
+*.sqlite binary
+*.sqlite3 binary
+*.db binary
+*.onnx binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.exe binary
+*.dll binary
+*.bin binary

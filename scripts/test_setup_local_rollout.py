@@ -127,6 +127,52 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(report["mcp_registration"]["registered"])
         self.assertTrue(report["mcp_registration"]["matches_profile"])
 
+    def test_diagnose_profile_flags_missing_models_and_duplicate_json_keys(self):
+        from scripts import model_assets
+        home = (self.root / "bad-home").resolve()
+        (home / "model-cache").mkdir(parents=True)
+        (home / "host.json").write_text('{"synthetic":true,"synthetic":false,"backend":"native","sessions":[]}', encoding="utf-8")
+        with patch.object(model_assets, "reviewed_model", side_effect=FileNotFoundError("missing")):
+            report = setup.diagnose_profile(home, self.config, "fixture", binary=self.root / "missing-broker")
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("Model cache asset is missing" in issue for issue in report["issues"]), report["issues"])
+        self.assertTrue(any("duplicate" in issue.lower() for issue in report["issues"]), report["issues"])
+
+    def test_diagnose_profile_reports_unavailable_model_checker_without_skipping_other_models(self):
+        from scripts import model_assets
+        home = (self.root / "partial-home").resolve()
+        (home / "model-cache").mkdir(parents=True)
+
+        def fake_reviewed(_cache, name, download=False):
+            if name.endswith("bge-small-en-v1.5-int8"):
+                raise ModuleNotFoundError("huggingface_hub")
+            raise FileNotFoundError("missing derived model")
+
+        with patch.object(model_assets, "reviewed_model", side_effect=fake_reviewed):
+            report = setup.diagnose_profile(home, self.config, "fixture", binary=self.root / "missing-broker")
+        self.assertEqual(
+            report["model_cache"]["models"]["memorycore-ai/bge-small-en-v1.5-int8"],
+            "check_unavailable:ModuleNotFoundError",
+        )
+        self.assertEqual(
+            report["model_cache"]["models"]["memorycore-ai/minilm-l6-range7"],
+            "missing",
+        )
+        self.assertTrue(any("verification unavailable" in issue for issue in report["issues"]), report["issues"])
+        self.assertTrue(any("Model cache asset is missing" in issue for issue in report["issues"]), report["issues"])
+
+    def test_default_session_config_is_least_privilege_synthetic(self):
+        home = (self.root / "new-default").resolve()
+        with patch.object(sys, "argv", ["setup", "--home", str(home), "--codex-config", str(self.config),
+                                       "--skip-deps", "--skip-models"]), patch.object(setup, "run"), \
+                patch.object(setup, "verify_mcp", return_value={"initialize": True, "memory_tool": True, "ping": True}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            setup.main()
+        cfg = json.loads((home / "host.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["sessions"][0]["scope"], "synthetic:memorycore-ai-local")
+        self.assertFalse(cfg["sessions"][0]["allow_admin"])
+        self.assertFalse(cfg["sessions"][0]["generate_memories"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -334,7 +334,7 @@ class MultiplexBroker:
         self.submitted=set()
         self.lock=threading.Lock()
         self.write_lock=threading.Lock()
-        self.session_locks={s["id"]:threading.Lock() for s in json.loads(Path(config).read_text(encoding="utf-8"))["sessions"]}
+        self.session_locks={s["id"]:threading.Lock() for s in json.loads(Path(config).read_text(encoding="utf-8"),object_pairs_hook=unique_object)["sessions"]}
         self.stopped=threading.Event()
         self.reader=threading.Thread(target=self.pump,daemon=True)
         self.reader.start()
@@ -348,7 +348,7 @@ class MultiplexBroker:
             try:
                 if not raw.endswith(b"\n") or len(raw)>1024*1024:
                     raise ValueError("Invalid broker frame")
-                response=json.loads(raw)
+                response=json.loads(raw,object_pairs_hook=unique_object)
                 key=(response.get("session"),response.get("id"))
                 with self.lock:
                     target=self.pending.get(key)
@@ -1055,6 +1055,7 @@ class MemoryHost:
         self.passage_lock=threading.Lock()
         self.index_executor=concurrent.futures.ThreadPoolExecutor(max_workers=self.budget.current()["worker_ceiling"])
         self.verification=VerificationJobs(binary,configuration,broker_environment,self.budget,self.containment)
+        self.index_startup_error=None
         try:
             allowed={"PATH","PYTHONPATH","SYSTEMROOT","WINDIR","TEMP","TMP","USERPROFILE","HOME","HOMEDRIVE","HOMEPATH","LOCALAPPDATA","APPDATA"}
             model_environment={key:value for key,value in (environment or os.environ).items() if key.upper() in allowed}
@@ -1070,8 +1071,9 @@ class MemoryHost:
             if any(s.get("allow_admin") and s.get("generate_memories",True) for s in self.sessions.values()):
                 self.background=ModelPool(lambda: model,self.budget,"background",shared=self.shared_models)
             self.configure_scopes()
-        except Exception:
+        except Exception as exc:
             self.index_errors+=1
+            self.index_startup_error=type(exc).__name__
         self.indexer=threading.Thread(target=self.index_loop,daemon=True)
         self.indexer.start()
         self.retention_errors=0
@@ -1235,7 +1237,10 @@ class MemoryHost:
 
     def _interactive_busy(self):
         lock=getattr(self,"interactive_lock",None)
-        return bool(lock and self.interactive_writes)
+        if lock is None:
+            return False
+        with lock:
+            return bool(self.interactive_writes)
 
     def index_loop(self):
         cursor=0
@@ -1337,7 +1342,7 @@ class MemoryHost:
         if not session.get("use_memories",True):
             return None
         session_map=self.code_providers.get(request.get("session"))
-        provider=(session_map.get(provider_name) if isinstance(session_map,dict) else None) or self.code_providers.get(provider_name)
+        provider=(session_map.get(provider_name) if isinstance(session_map,dict) else None)
         if provider is None or not hasattr(provider,"context"):
             return None
         try:
@@ -1447,12 +1452,12 @@ class MemoryHost:
             start=time.perf_counter()
             response=self.broker.exchange(preview)
             deadline=time.perf_counter()+.3
-            while response.get("result",{}).get("memory_candidates",{}).get("telemetry",{}).get("vector_state")=="warming" and time.perf_counter()<deadline:
+            while ((response.get("result") if isinstance(response.get("result"),dict) else {}).get("memory_candidates") or {}).get("telemetry",{}).get("vector_state")=="warming" and time.perf_counter()<deadline:
                 time.sleep(.01)
                 preview["id"]=uuid.uuid4().hex
                 response=self.broker.exchange(preview)
             timings["candidates_ms"]=(time.perf_counter()-start)*1000
-            candidates=response.get("result",{}).get("memory_candidates")
+            candidates=(response.get("result") if isinstance(response.get("result"),dict) else {}).get("memory_candidates")
             if candidates is None:
                 # Do not repeat a failed read through a weaker retrieval path.
                 response["id"]=request["id"]
@@ -1485,7 +1490,7 @@ class MemoryHost:
                 meta["memory_embedding"]={"phase":"select","selection":{key:candidates[key] for key in ("context","binding")} | {"scores":scores}}
         start=time.perf_counter()
         response=self.broker.exchange(request)
-        if request.get("operation")=="admin" and outer.get("action")=="project-event" and response.get("result",{}).get("applied"):
+        if request.get("operation")=="admin" and outer.get("action")=="project-event" and isinstance(response.get("result"),dict) and response["result"].get("applied"):
             scope=session.get("scope")
             if args.get("state")=="active":
                 self.retention_inactive_scopes.discard(scope)
@@ -1547,8 +1552,8 @@ class MemoryHost:
         self.stop.set()
         self.verification.close()
         self.index_wake.set()
-        self.indexer.join()
-        self.retention_worker.join()
+        self.indexer.join(timeout=5)
+        self.retention_worker.join(timeout=5)
         self.broker.close()
         if getattr(self,"packet_cache",None) is not None:
             self.packet_cache.close()
@@ -1624,8 +1629,12 @@ def main():
                 raw=sys.stdin.buffer.readline(65537)
                 if not raw:
                     break
-                if len(raw)>65536 or not raw.endswith(b"\n"):
-                    raise ValueError("Input frame bound exceeded")
+                if len(raw)>65536:
+                    emit({"error":"invalid_request"})
+                    break
+                if not raw.endswith(b"\n"):
+                    emit({"error":"invalid_request"})
+                    break
                 try:
                     request=json.loads(raw,object_pairs_hook=unique_object)
                     if not isinstance(request.get("id"),str) or not isinstance(request.get("session"),str):

@@ -114,11 +114,25 @@ impl Database {
             self.insert("cortex_verbatim", v)?;
         }
         if let Some(Value::String(link)) = args.get("linked_memory_id") {
+            let link_bytes = identifier(link)?;
             self.memory(scope, link, true)?;
-            self.conn.execute(
-                "UPDATE cortex_verbatim SET linked_memory_id=? WHERE archive_id=?",
-                params![identifier(link)?, id],
-            )?;
+            let existing_link = self
+                .row("cortex_verbatim", "archive_id", &id)?
+                .0
+                .get("linked_memory_id")
+                .cloned();
+            match existing_link {
+                Some(Sql::Blob(b)) if b == link_bytes => {}
+                Some(Sql::Blob(_)) if !existing.is_empty() => {
+                    return Err("existing exact archive is already linked to a different memory".into());
+                }
+                _ => {
+                    self.conn.execute(
+                        "UPDATE cortex_verbatim SET linked_memory_id=? WHERE archive_id=?",
+                        params![link_bytes, id],
+                    )?;
+                }
+            }
         }
         self.seal("cortex_verbatim", "archive_id", &id)?;
         let row = self.row("cortex_verbatim", "archive_id", &id)?;

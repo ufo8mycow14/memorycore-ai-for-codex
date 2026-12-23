@@ -1,4 +1,4 @@
-# MemoryCore Ai - For Codex
+# MemoryCore AI - For Codex
 
 [![MemoryCore AI architecture for Codex: an assistant sends a question to MemoryCore, which uses local embedding and reranking models, a TurboVec four-bit vector index and a SQLite or SQLCipher vault to return compact context with relevant facts and provenance.](docs/assets/memorycore-architecture.png)](docs/ARCHITECTURE.md)
 
@@ -8,7 +8,7 @@
 [![CI](https://github.com/ufo8mycow14/memorycore-ai-for-codex/actions/workflows/ci.yml/badge.svg)](https://github.com/ufo8mycow14/memorycore-ai-for-codex/actions/workflows/ci.yml)
 [![Licence: Apache 2.0](https://img.shields.io/badge/licence-Apache%202.0-blue)](LICENSE)
 
-I’m building **MemoryCore Ai - For Codex**, a **local persistent memory system for OpenAI Codex** with a **Model Context Protocol (MCP)** adapter. My goal is better memory for Codex project work and less token wastage from repeatedly loading history, rediscovering decisions and carrying irrelevant context into the next task.
+I’m building **MemoryCore AI - For Codex**, a **local persistent memory system for OpenAI Codex** with a **Model Context Protocol (MCP)** adapter. My goal is better memory for Codex project work and less token wastage from repeatedly loading history, rediscovering decisions and carrying irrelevant context into the next task.
 
 My aim is to remember the right information, retain its source and qualifications, and retrieve only what the current question needs. Memory is useful when it helps work continue accurately; a larger archive alone does not achieve that.
 
@@ -45,7 +45,7 @@ I separate memory formation, retrieval and retention so each operation has clear
 | Mechanism | What I implement |
 | --- | --- |
 | Delayed memory consolidation | A **24-hour idle window** before background extraction/proposals become eligible; acceptance remains a separate reviewed step |
-| Quota protection | At least **25% remaining** in every applicable host-supplied window, with observations no older than **60 seconds** |
+| Quota protection (runtime rule) | At least **25% remaining** in every applicable host-supplied window, with observations no older than **60 seconds** (`rust-broker/src/native/generation.rs`; prose summary simplified in #6 while retaining the enforced gate) |
 | Independent memory controls | Separate permission to use existing memories and generate new ones; reviewed forgetting remains available |
 | External-context filtering | An optional exclusion from background proposals after tool/web context; ordinary recall is unaffected by this option |
 | Evidence review | Source blocks become proposals, then digest-bound review/acceptance creates durable records |
@@ -134,13 +134,13 @@ I target four avoidable costs:
 
 I count token reduction as useful only when the answer remains correct and the full workflow costs less. Shorter packets, compressed database bytes and quantised vectors do **not** by themselves prove lower provider usage or bills. I make no universal percentage-saving claim. My [evaluation guide](docs/EVALUATION.md) explains what a meaningful comparison needs to include.
 
-### Cache benchmark snapshot
+### Historical cache benchmark snapshot
 
 ![Cache benchmark results](docs/assets/cache-benchmark.svg)
 
-The current payload-free cache benchmark records cache reuse separately from other token-saving measures such as shorter recall packets, context routing and avoiding stale chat history.
+> **Provenance caveat:** This historical snapshot is retained for continuity, but its raw JSON artifact and generator script are **not** present in this repository (and `25,811 + 4,311 + 11,381 = 41,503` leaves `8,702` events unexplained outside those three counters). For reproducible, in-repository packet-cache measurements, run [`scripts/benchmark_cache.py`](scripts/benchmark_cache.py).
 
-| Metric | Result |
+| Metric | Historical result |
 | --- | ---: |
 | Runs | 2 |
 | Total duration | 600.01s |
@@ -149,19 +149,19 @@ The current payload-free cache benchmark records cache reuse separately from oth
 | Total token delta measured | 2,724,406 |
 | Cache hits | 25,811 |
 | Cache misses | 4,311 |
-| Hit rate | 85.69% |
+| Hit rate (`hits / (hits + misses)`) | 85.69% |
 | Invalidations | 11,381 |
 
-Estimated potential token saving from cache hits:
+Illustrative saving if each hit avoids `k` tokens (note: the rightmost column computes `saving / (measured_delta + saving)` — the implied baseline share — **not** `saving / measured_delta`, and earlier text rounded up with ceiling instead of standard rounding):
 
-| Tokens per cache hit | Estimated saving | Share of measured token delta |
-| ---: | ---: | ---: |
-| 25 | 645,275 tokens | 19.2% |
-| 50 | 1,290,550 tokens | 32.2% |
-| 100 | 2,581,100 tokens | 48.7% |
-| 200 | 5,162,200 tokens | 65.5% |
+| Tokens per cache hit | Estimated saving | Implied share `s / (delta + s)` (standard 1dp) | Ratio `s / delta` |
+| ---: | ---: | ---: | ---: |
+| 25 | 645,275 tokens | 19.1% | 23.7% |
+| 50 | 1,290,550 tokens | 32.1% | 47.4% |
+| 100 | 2,581,100 tokens | 48.6% | 94.7% |
+| 200 | 5,162,200 tokens | 65.5% | 189.5% |
 
-These are cache-hit estimates, not billed-usage claims. Direct measured savings still require paired comparable runs with the same task objective, model and reasoning profile.
+These are illustrative cache-hit estimates, not billed-usage claims. Direct measured savings still require paired same-window comparable runs with the same task objective, model, and reasoning profile; see [docs/EVIDENCE.md](docs/EVIDENCE.md) for the recorded caveats.
 
 ## What it works with
 

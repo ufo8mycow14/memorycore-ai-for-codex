@@ -124,6 +124,24 @@ class MonitoredNativeMCPTests(unittest.TestCase):
         self.assertEqual(result["rows"], 1)
         self.assertEqual(result["malformed_lines"], 2)
 
+    def test_summary_accumulates_cache_counters_across_restarts_and_sanitises_errors(self):
+        rows = [
+            {"latency_ms": 1, "error": "Sensitive user query echoed", "memory_arguments": ["recall"],
+             "packet": {}, "retrieval": {"packet_cache": "hit"}, "packet_cache": {"hits": 7, "misses": 3}, "resource": {}},
+            {"latency_ms": 2, "error": {"code": -32602, "message": "secret text"}, "memory_arguments": ["recall"],
+             "packet": {}, "retrieval": {"packet_cache": "miss"}, "packet_cache": {"hits": 2, "misses": 1}, "resource": {}},
+            {"latency_ms": 3, "error": None, "memory_arguments": ["recall"],
+             "packet": {}, "retrieval": {"packet_cache": "hit"}, "packet_cache": {"hits": 4, "misses": 1}, "resource": {}},
+        ]
+        self.metrics.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+        result = summarise(self.metrics)
+        self.assertEqual(result["errors"], {"error_redacted": 1, "rpc_-32602": 1})
+        self.assertEqual(result["packet_cache_effect"]["hits"], 11)
+        self.assertEqual(result["packet_cache_effect"]["misses"], 4)
+        self.assertEqual(result["packet_cache_effect"]["cacheable_recalls"], 15)
+        self.assertNotIn("Sensitive user query", json.dumps(result))
+        self.assertNotIn("secret text", json.dumps(result))
+
 
 if __name__ == "__main__":
     unittest.main()
