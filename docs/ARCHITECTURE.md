@@ -1,4 +1,4 @@
-# How MemoryCore Ai - For Codex works
+# How MemoryCore AI - For Codex works
 
 I built MemoryCore AI around a simple goal: retain useful evidence outside the active conversation, then return the smallest relevant context that preserves its meaning. I separate durable storage, search, local inference and the client-facing interface so their responsibilities and costs are visible.
 

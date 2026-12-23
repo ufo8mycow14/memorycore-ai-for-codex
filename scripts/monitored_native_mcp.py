@@ -6,21 +6,45 @@ source snippets and exact content are never written to the metrics log.
 """
 import argparse
 import json
+import math
+import re
 import statistics
 import sys
+import threading
 import time
 import uuid
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 
 from scripts.native_mcp import NativeMCP, serve, unique_object
+
+
+_SAFE_ERROR_CODE = re.compile(r"^[a-z0-9_.-]{1,64}$")
+
+
+def _safe_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _sanitise_error(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, str) and _SAFE_ERROR_CODE.fullmatch(value):
+        return value
+    if isinstance(value, dict):
+        code = value.get("code")
+        if _safe_int(code):
+            return f"rpc_{code}"
+        return "error_object"
+    return "error_redacted"
 
 
 def _percentile(values, fraction):
     if not values:
         return None
     ordered = sorted(values)
-    index = min(len(ordered) - 1, max(0, int(round((len(ordered) - 1) * fraction))))
+    # Nearest-rank percentile consistent with the broker benchmark suite.
+    index = min(len(ordered) - 1, max(0, math.ceil(len(ordered) * fraction) - 1))
     return ordered[index]
 
 
@@ -38,6 +62,7 @@ class MetricsLog:
         self.clock = clock
         self.perf = perf
         self.count = _token_counter()
+        self._lock = threading.Lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def start(self):
@@ -50,8 +75,9 @@ class MetricsLog:
 
     def write(self, row):
         row = {"ts": self.clock(), "schema": "memorycore-ai-monitor/v1", **row}
-        with self.path.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(row, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n")
+        encoded = json.dumps(row, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n"
+        with self._lock, self.path.open("a", encoding="utf-8") as stream:
+            stream.write(encoded)
 
     def record(self, *, operation, arguments, response, started, error=None):
         elapsed = (self.perf() - started) * 1000
@@ -73,14 +99,17 @@ class MetricsLog:
         packet_text = packet.get("packet", "") if isinstance(packet.get("packet"), str) else ""
         packet_lines = packet_text.splitlines()
         compact_omitted = None
+        has_omitted_footer = False
         if packet_lines and packet_lines[-1].startswith("omitted="):
+            has_omitted_footer = True
             try:
                 compact_omitted = int(packet_lines[-1].split(";", 1)[0].split("=", 1)[1])
             except (IndexError, ValueError):
                 compact_omitted = None
         compact_included = None
         if packet_lines:
-            compact_included = max(0, len(packet_lines) - 2)
+            overhead = 2 if has_omitted_footer else 1
+            compact_included = max(0, len(packet_lines) - overhead)
         host = response.get("semantic_host", {}) if isinstance(response, dict) else {}
         retrieval = host.get("retrieval", {}) if isinstance(host, dict) else {}
         packet_cache = host.get("packet_cache", {}) if isinstance(host, dict) else {}
@@ -95,11 +124,16 @@ class MetricsLog:
             "recall", "graph", "propose", "review", "accept", "reject", "forget", "freshness",
             "relations", "review_forget", "code_context",
         })
+        raw_error = (
+            error
+            or (response.get("error") if isinstance(response, dict) else None)
+            or (result.get("error") if isinstance(result, dict) else None)
+        )
         row = {
             "operation": operation,
             "memory_arguments": requested,
             "latency_ms": elapsed,
-            "error": error or (response.get("error") if isinstance(response, dict) else None) or (result.get("error") if isinstance(result, dict) else None),
+            "error": _sanitise_error(raw_error),
             "outcome_unknown": response.get("outcome_unknown") if isinstance(response, dict) else None,
             "tool_text_tokens": self.count(text) if text and self.count else None,
             "response_tokens": self.count_tokens(response) if isinstance(response, dict) else None,
@@ -158,9 +192,10 @@ class MonitoredNativeMCP(NativeMCP):
                 "arguments": arguments,
             })
             if (not isinstance(response, dict) or response.get("session") != self.session
-                    or response.get("id") != request_id or "error" in response
+                    or response.get("id") != request_id or response.get("error") is not None
                     or not isinstance(response.get("result"), dict)):
-                error = (response.get("error") if isinstance(response, dict) else None) or "native_response_rejected"
+                raw_err = response.get("error") if isinstance(response, dict) else None
+                error = _sanitise_error(raw_err) or "native_response_rejected"
                 raise ValueError("Native response rejected")
             return response["result"]
         except Exception:
@@ -187,51 +222,72 @@ def summarise(path):
     resources = Counter()
     packet_cache_states = Counter()
     packet_cache_latest = {}
+    hits_total = 0
+    misses_total = 0
+    prev_hits = None
+    prev_misses = None
+    saw_cache_counters = False
     rows = 0
     malformed_lines = 0
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            malformed_lines += 1
-            continue
-        if not isinstance(row, dict):
-            malformed_lines += 1
-            continue
-        rows += 1
-        if isinstance(row.get("latency_ms"), (int, float)):
-            latencies.append(row["latency_ms"])
-        if isinstance(row.get("tool_text_tokens"), int):
-            tool_tokens.append(row["tool_text_tokens"])
-        if isinstance(row.get("response_tokens"), int):
-            response_tokens.append(row["response_tokens"])
-        if row.get("error"):
-            errors[str(row["error"])] += 1
-        packet = row.get("packet", {})
-        retrieval = row.get("retrieval", {})
-        if isinstance(packet.get("included"), int):
-            included.append(packet["included"])
-        if isinstance(packet.get("omitted"), int):
-            omitted.append(packet["omitted"])
-        if packet.get("mode"):
-            modes[packet["mode"]] += 1
-        if retrieval.get("vector_state"):
-            vector_states[retrieval["vector_state"]] += 1
-        if retrieval.get("reranker_state"):
-            reranker_states[retrieval["reranker_state"]] += 1
-        if retrieval.get("packet_cache"):
-            packet_cache_states[retrieval["packet_cache"]] += 1
-        if isinstance(row.get("packet_cache"), dict) and any(
-                isinstance(value, int) for value in row["packet_cache"].values()):
-            packet_cache_latest = row["packet_cache"]
-        for arg in row.get("memory_arguments", []):
-            arguments[arg] += 1
-        resource = row.get("resource", {})
-        for key in ("pressured", "memory_pressure", "system_cpu_pressure", "host_cpu_pressure"):
-            if resource.get(key):
-                resources[key] += 1
+    with Path(path).open("r", encoding="utf-8") as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                malformed_lines += 1
+                continue
+            if not isinstance(row, dict):
+                malformed_lines += 1
+                continue
+            rows += 1
+            lat = row.get("latency_ms")
+            if isinstance(lat, (int, float)) and not isinstance(lat, bool):
+                latencies.append(lat)
+            if _safe_int(row.get("tool_text_tokens")):
+                tool_tokens.append(row["tool_text_tokens"])
+            if _safe_int(row.get("response_tokens")):
+                response_tokens.append(row["response_tokens"])
+            if row.get("error"):
+                errors[_sanitise_error(row["error"]) or "error_redacted"] += 1
+            packet = row.get("packet") if isinstance(row.get("packet"), dict) else {}
+            retrieval = row.get("retrieval") if isinstance(row.get("retrieval"), dict) else {}
+            if _safe_int(packet.get("included")):
+                included.append(packet["included"])
+            if _safe_int(packet.get("omitted")):
+                omitted.append(packet["omitted"])
+            if packet.get("mode"):
+                modes[packet["mode"]] += 1
+            if retrieval.get("vector_state"):
+                vector_states[retrieval["vector_state"]] += 1
+            if retrieval.get("reranker_state"):
+                reranker_states[retrieval["reranker_state"]] += 1
+            if retrieval.get("packet_cache"):
+                packet_cache_states[retrieval["packet_cache"]] += 1
+            pc = row.get("packet_cache")
+            if isinstance(pc, dict) and any(_safe_int(value) for value in pc.values()):
+                packet_cache_latest = pc
+                h = pc.get("hits")
+                m = pc.get("misses")
+                if _safe_int(h) and _safe_int(m):
+                    saw_cache_counters = True
+                    # Accumulate deltas safely across process restarts (counter resets).
+                    if prev_hits is None or h < prev_hits or m < prev_misses:
+                        hits_total += h
+                        misses_total += m
+                    else:
+                        hits_total += (h - prev_hits)
+                        misses_total += (m - prev_misses)
+                    prev_hits = h
+                    prev_misses = m
+            for arg in row.get("memory_arguments", []):
+                arguments[arg] += 1
+            resource = row.get("resource") if isinstance(row.get("resource"), dict) else {}
+            for key in ("pressured", "memory_pressure", "system_cpu_pressure", "host_cpu_pressure"):
+                if resource.get(key):
+                    resources[key] += 1
+
     def stats(values):
         return {
             "count": len(values),
@@ -240,8 +296,13 @@ def summarise(path):
             "p99": _percentile(values, .99),
             "max": max(values) if values else None,
         }
-    hits = packet_cache_latest.get("hits") if isinstance(packet_cache_latest.get("hits"), int) else None
-    misses = packet_cache_latest.get("misses") if isinstance(packet_cache_latest.get("misses"), int) else None
+
+    hits = hits_total if saw_cache_counters else (
+        packet_cache_latest.get("hits") if _safe_int(packet_cache_latest.get("hits")) else None
+    )
+    misses = misses_total if saw_cache_counters else (
+        packet_cache_latest.get("misses") if _safe_int(packet_cache_latest.get("misses")) else None
+    )
     total_cacheable = hits + misses if hits is not None and misses is not None else None
     hit_rate = round((hits / total_cacheable) * 100, 2) if total_cacheable else None
     return {

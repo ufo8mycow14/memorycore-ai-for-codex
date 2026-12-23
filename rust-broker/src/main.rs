@@ -133,7 +133,7 @@ fn main() {
                memorycore-ai-broker --init --config <host.json>\n\
                memorycore-ai-broker --config <host.json>\n\
                memorycore-ai-broker --native-command --config <host.json>\n\
-               memorycore-ai-broker --backup --config <host.json> --output <snapshot.sqlite3> --backup-key-env <VAR>",
+               memorycore-ai-broker --backup --config <host.json>  (reads {{\"destination\",\"key_env\"}} JSON on stdin)",
             env!("CARGO_PKG_VERSION")
         );
         return;
@@ -194,8 +194,11 @@ async fn run() -> Result<(), ()> {
     if std::fs::metadata(&path).map_err(|_| ())?.len() > MAX_FRAME as u64 {
         return Err(());
     }
+    let raw = std::fs::read(&path).map_err(|_| ())?;
+    let text = std::str::from_utf8(&raw).map_err(|_| ())?;
     let config: Config =
-        serde_json::from_slice(&std::fs::read(&path).map_err(|_| ())?).map_err(|_| ())?;
+        serde_json::from_value(memorycore_ai_broker::native::json(text).map_err(|_| ())?)
+            .map_err(|_| ())?;
     config.validate().map_err(|_| ())?;
     let mut workers = Vec::new();
     // Isolated workers allow hard deadlines without cancelling a live write in-process.

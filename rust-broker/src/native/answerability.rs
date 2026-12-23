@@ -55,23 +55,23 @@ pub fn supports_requested_field(query: &str, evidence: &str) -> bool {
         && !SECRET_PROCEDURE.get_or_init(||Regex::new(r"(?i)\b(?:reset|change|rotate|create|recover|protect|manage|secure)\b.{0,30}\b(?:password|passphrase|key|token|code)\b").unwrap()).is_match(query) {
         return false;
     }
-    static RULES: OnceLock<Vec<(Regex, Regex)>> = OnceLock::new();
+    static RULES: OnceLock<Vec<(Regex, Regex, bool)>> = OnceLock::new();
     let rules=RULES.get_or_init(||[
-        (r"\b(?:how often|how frequently|what frequency)\b",r"\b(?:hourly|daily|nightly|weekly|fortnightly|monthly|quarterly|annually|yearly|biennially|annual|regular|never|always|continuously|constantly|as needed|as required|when needed|whenever)\b|\b(?:every|each|per|a|an)\s+(?:(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|other|second)\s+)?(?:seconds?|minutes?|hours?|days?|nights?|weeks?|months?|quarters?|years?|use|uses|cycles?)\b|\b(?:once|twice|\d+ times)\b"),
-        (r"\b(?:colour|color)\b",r"\b(?:red|green|blue|yellow|black|white|grey|gray|orange|purple|pink|silver|gold|brown|colour|color)\b"),
-        (r"\b(?:serial|sku|imei|isbn)\b",r"\b(?:serial|sku|imei|isbn)\b.{0,40}[a-z0-9][a-z0-9-]{2,}"),
-        (r"\b(?:brand|manufactur(?:er|ed|es|ing))\b|\b(?:which|what|who) (?:is the )?maker\b",r"\b(?:brand|manufacturer|manufactured|made by|maker)\b"),
-        (r"\b(?:price|cost|fee|salary|wage|budget|rate)\b.{0,35}\b(?:amount|dollars?|pay|paid)\b|\b(?:purchase price|sale price|price tag|salary|hourly rate|annual budget)\b|\bhow much\b.{0,60}\b(?:cost|pay|price|charge)\b",r"(?:[$]|\b(?:AUD|USD|NZD|CAD|GBP|EUR)\s*)\s*\d|\b\d+(?:[.,]\d+)?\s*(?:dollars?|cents?|pounds?|euros?)\b|\b(?:free of charge|no charge|costs? nothing|unpaid)\b"),
-        (r"\b(?:warranty|guarantee)\b.{0,40}\b(?:expir\w*|end\w*|date|period|duration)\b|\b(?:when|how long)\b.{0,60}\b(?:warranty|guarantee)\b",r"\b(?:warranty|guarantee|coverage)\s+(?:(?:expires?|ends?)(?: on)?|until|(?:is )?(?:valid )?(?:for|of)|lasts?)\s+(?:\d[\d:./-]*|one|two|three|four|five|six|seven|eight|nine|ten|lifetime|january|february|march|april|may|june|july|august|september|october|november|december)\b|\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)[ -](?:year|month|week|day)s?\s+(?:warranty|guarantee)\b|\b(?:no|without|lifetime)\s+(?:warranty|guarantee)\b"),
-        (r"\b(?:name|named)\b|^who (?:is|was) (?:the|our|my)\b",r"\b(?:name(?:d)?|called|appointed|assigned to)\b|\b(?:is|was|by|:|-)\s+[A-Z][a-z]+\s+[A-Z][a-z]+\b"),
-    ].into_iter().map(|(q,e)|(Regex::new(&format!("(?i){q}")).unwrap(),Regex::new(e).unwrap())).collect());
+        (r"\b(?:how often|how frequently|what frequency)\b",r"\b(?:hourly|daily|nightly|weekly|fortnightly|monthly|quarterly|annually|yearly|biennially|annual|regular|never|always|continuously|constantly|as needed|as required|when needed|whenever)\b|\b(?:every|each|per|a|an)\s+(?:(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|other|second)\s+)?(?:seconds?|minutes?|hours?|days?|nights?|weeks?|months?|quarters?|years?|use|uses|cycles?)\b|\b(?:once|twice|\d+ times)\b", true),
+        (r"\b(?:colour|color)\b",r"\b(?:red|green|blue|yellow|black|white|grey|gray|orange|purple|pink|silver|gold|brown|colour|color)\b", true),
+        (r"\b(?:serial|sku|imei|isbn)\b",r"\b(?:serial|sku|imei|isbn)\b.{0,40}[a-z0-9][a-z0-9-]{2,}", true),
+        (r"\b(?:brand|manufactur(?:er|ed|es|ing))\b|\b(?:which|what|who) (?:is the )?maker\b",r"\b(?:brand|manufacturer|manufactured|made by|maker)\b", true),
+        (r"\b(?:price|cost|fee|salary|wage|budget|rate)\b.{0,35}\b(?:amount|dollars?|pay|paid)\b|\b(?:purchase price|sale price|price tag|salary|hourly rate|annual budget)\b|\bhow much\b.{0,60}\b(?:cost|pay|price|charge)\b",r"(?:[$]|\b(?:AUD|USD|NZD|CAD|GBP|EUR)\s*)\s*\d|\b\d+(?:[.,]\d+)?\s*(?:dollars?|cents?|pounds?|euros?)\b|\b(?:free of charge|no charge|costs? nothing|unpaid)\b", true),
+        (r"\b(?:warranty|guarantee)\b.{0,40}\b(?:expir\w*|end\w*|date|period|duration)\b|\b(?:when|how long)\b.{0,60}\b(?:warranty|guarantee)\b",r"\b(?:warranty|guarantee|coverage)\s+(?:(?:expires?|ends?)(?: on)?|until|(?:is )?(?:valid )?(?:for|of)|lasts?)\s+(?:\d[\d:./-]*|one|two|three|four|five|six|seven|eight|nine|ten|lifetime|january|february|march|april|may|june|july|august|september|october|november|december)\b|\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)[ -](?:year|month|week|day)s?\s+(?:warranty|guarantee)\b|\b(?:no|without|lifetime)\s+(?:warranty|guarantee)\b", true),
+        (r"\b(?:name|named)\b|^who (?:is|was) (?:the|our|my)\b",r"(?i)\b(?:name(?:d)?|called|appointed|assigned to)\b|(?-i:\b(?:[Ii]s|[Ww]as|[Bb]y|:|-)\s+[A-Z][a-z]+\s+[A-Z][a-z]+\b)", false),
+    ].into_iter().map(|(q,e,ci)|(Regex::new(&format!("(?i){q}")).unwrap(),Regex::new(e).unwrap(),ci)).collect());
     let lower = evidence.to_lowercase();
     let mut requested_fields = 0;
     let mut supported_fields = 0;
-    for (request, field) in rules {
+    for (request, field, match_lower) in rules {
         if request.is_match(query) {
             requested_fields += 1;
-            if field.is_match(evidence) || field.is_match(&lower) {
+            if field.is_match(evidence) || (*match_lower && field.is_match(&lower)) {
                 supported_fields += 1;
             }
         }
@@ -186,6 +186,11 @@ mod tests {
                 "Who is our project manager?",
                 "The project manager approves leave.",
                 "The project manager is Jordan Vale.",
+            ),
+            (
+                "Who is our release lead?",
+                "The release lead is very reliable.",
+                "The release lead is Jordan Vale.",
             ),
             (
                 "What is the coordinator's name?",

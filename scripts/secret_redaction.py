@@ -3,18 +3,27 @@ import re
 from .memory_policy import check_text, MAX_TEXT_BYTES
 
 
+def _has_unbalanced_quotes(line):
+    if line.count('"') % 2:
+        return True
+    # Ignore plain prose apostrophes inside words (e.g. "don't", "owner's").
+    single_quotes = re.findall(r"(?<![A-Za-z0-9])'|'(?![A-Za-z0-9])", line)
+    return len(single_quotes) % 2 == 1
+
+
 def redact_text(value):
     if not isinstance(value, str) or len(value.encode("utf-8")) > MAX_TEXT_BYTES:
         raise ValueError("invalid redaction input")
     if any(ord(c) < 32 and c not in "\n\r\t" for c in value):
         raise ValueError("unsupported redaction input")
     if re.search(r"(?im)\b(?:password|passphrase|passwd|api[_ -]?key|client[_ -]?secret|"
-                 r"access[_ -]?token|refresh[_ -]?token|session[_ -]?(?:token|cookie))"
+                 r"access[_ -]?token|refresh[_ -]?token|session[_ -]?(?:token|cookie)|"
+                 r"csrf[_ -]?token|otp|totp|pin|cvv|cvc|bsb|iban|routing[_ -]?number|bank[_ -]?account)"
                  r"[ \t]*[\"']?[ \t]*[:=][ \t]*$", value):
         raise ValueError("ambiguous multiline sensitive value")
     # A private-key block may span lines. An incomplete block remains rejected.
     value, blocks = re.subn(
-        r"-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?-----END \1-----",
+        r"(?i)-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?-----END \1-----",
         "[REDACTED PRIVATE KEY]", value)
     lines, count = [], blocks
     source_lines = value.splitlines(keepends=True)
@@ -32,11 +41,12 @@ def redact_text(value):
             # Multiline quoted assignments are ambiguous; do not leave their
             # continuation behind after removing just the opening line.
             next_line = source_lines[index + 1] if index + 1 < len(source_lines) else ""
-            if (line.count('"') % 2 or line.count("'") % 2
+            if (_has_unbalanced_quotes(line)
                     or line.rstrip().endswith(("\\", "|", ">", "|-", ">-", "|+", ">+"))
                     or (next_line.strip() and next_line[:1].isspace())):
                 raise ValueError("ambiguous multiline sensitive value")
-            lines.append("[REDACTED SENSITIVE LINE]" + ("\n" if line.endswith("\n") else ""))
+            ending = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+            lines.append("[REDACTED SENSITIVE LINE]" + ending)
             count += 1
         else:
             lines.append(line)

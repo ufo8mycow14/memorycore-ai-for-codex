@@ -4,72 +4,61 @@ Repository: https://github.com/ufo8mycow14/memorycore-ai-for-codex
 
 Evidence note: https://github.com/ufo8mycow14/memorycore-ai-for-codex/blob/main/docs/EVIDENCE.md
 
+> **Honesty note:** These drafts deliberately avoid universal percentage-saving headlines. Early beta token-count comparisons involved high provider prompt caching (~99.07%), baseline-date drift in the later automated snapshot, and higher output/reasoning/uncached tokens in the fresh-task arm. Link readers directly to [docs/EVIDENCE.md](EVIDENCE.md) rather than quoting headline reductions out of context.
+
 ## Short Reddit / Forum Post
 
-Title: MemoryCore Ai for Codex: stop wasting tokens, stop losing project memory
+Title: MemoryCore AI for Codex: local source-checked MCP memory (working dev build)
 
-If you use Codex for serious project work, you probably know the pain: it forgets decisions, long chats get expensive, stale context gets dragged forward, and agents can repeat the same loops because the right project memory is not available in a clean way.
+If you use Codex for longer-running projects, you probably hit the same friction: decisions get buried, long chats accumulate stale context, and agents redo work they already resolved.
 
-MemoryCore Ai is being built to solve that.
+MemoryCore AI is a local persistent memory layer for Codex through stdio MCP. Instead of replaying whole histories into a new task, it keeps reviewed facts compact, structured, and source-checked, then returns a token-budgeted packet for the current question.
 
-It is a local persistent memory layer for Codex through MCP. Instead of dragging a whole old chat or project history into every new task, it keeps durable project memory compact, structured and source-checked, then gives Codex the relevant decisions, facts, constraints and evidence for the current task.
+Early single-trial beta observations were mixed and interesting:
 
-The early beta evidence is strong. In one paired same-model and same-effort comparison:
+- In one 13 September 2026 same-model (`gpt-5.5` / `medium`) pair, total tokens moved from 127,757 to 87,898 (−31.20%), and input from 127,417 to 85,849 (−32.62%).
+- However, uncached input rose +38.48%, output rose +502.65%, reasoning output rose +161.45%, and provider prompt caching was already ~99.07% on the baseline — so raw context-size cuts do **not** equal billed-cost savings. Full caveats are in `docs/EVIDENCE.md`.
 
-- input tokens went from 139,926 to 85,849
-- total tokens went from 140,372 to 87,898
-- that is a 38.65% input-token reduction
-- and a 37.38% total-token reduction
+Current features in the synthetic-only dev build include: local stdio MCP exposing one compact `memory` tool, SQLite/SQLCipher vault, Rust/Tokio broker, Python semantic host, local ONNX embeddings/reranking, TurboVec four-bit vector search, source hashes, freshness checks, scoped memory, reviewed corrections, archive/delete controls, and a payload-free Windows tray companion.
 
-So this is not just “it feels better”. There is measured 30%+ token reduction in beta testing.
+I’m looking for:
 
-Current features include local stdio MCP for Codex, a compact `memory` tool, SQLite/SQLCipher vault, Rust broker, Python semantic host, local ONNX embeddings/reranking, TurboVec vector search, source hashes, freshness checks, scoped memory, reviewed corrections, archive/delete controls and token-budgeted recall packets.
-
-I’m looking for people who use Codex on longer-running projects and are interested in:
-
-- developers who want to collaborate on MCP, Rust, Python, retrieval, encryption, UI/UX, benchmarks and docs,
-- Codex users/customers who want to try a better memory workflow and tell me what Codex keeps forgetting or wasting tokens on.
+- developers interested in MCP, Rust, Python, retrieval evaluation, security, or cross-platform testing,
+- Codex users willing to test synthetic workflows and report where retrieval or setup needs improvement.
 
 Repo: https://github.com/ufo8mycow14/memorycore-ai-for-codex
 
-Evidence note and screenshot: https://github.com/ufo8mycow14/memorycore-ai-for-codex/blob/main/docs/EVIDENCE.md
+Evidence & caveats: https://github.com/ufo8mycow14/memorycore-ai-for-codex/blob/main/docs/EVIDENCE.md
 
 ## More Technical Post
 
-Title: MemoryCore Ai for Codex: local persistent memory, less stale context and 30%+ measured token reduction
+Title: MemoryCore AI for Codex: local Rust + SQLCipher + TurboVec MCP memory (synthetic dev build)
 
-I’m looking for testers and contributors for MemoryCore Ai for Codex:
+I’m looking for testers and contributors for MemoryCore AI for Codex:
 
 https://github.com/ufo8mycow14/memorycore-ai-for-codex
 
-The project is a local persistent memory layer for Codex project work. It is designed to solve a problem a lot of Codex users hit: Codex loses durable project memory, repeats old decisions, drags stale context around, and burns tokens recovering things the project already knew.
+The project stores reviewed, source-checked facts locally and returns compact, token-budgeted packets over stdio MCP so Codex can recover prior decisions without replaying full transcripts.
 
-MemoryCore Ai stores compact, structured, source-checked memory and returns only the relevant packet Codex needs for the current task.
-
-Current shape:
+Current architecture:
 
 - local stdio MCP adapter exposing a compact `memory` tool,
-- Rust/Tokio broker,
+- Rust/Tokio broker with bounded reader/writer workers,
 - SQLite/SQLCipher vault,
 - local ONNX embeddings and reranking,
 - TurboVec four-bit vector indexing,
 - source hashes and freshness checks,
-- reviewed corrections, expiry, archive/unarchive and tombstones,
-- token-budgeted recall packets that preserve provenance and qualifications.
+- reviewed corrections, expiry, archive/unarchive, and tombstones,
+- token-budgeted recall packets preserving provenance and qualifications,
+- reproducible local packet-cache benchmark (`scripts/benchmark_cache.py`).
 
-The current measured beta evidence shows more than 30% token reduction. In one paired same-model/same-effort comparison, input tokens dropped from 139,926 to 85,849 and total tokens dropped from 140,372 to 87,898. That is 38.65% input reduction and 37.38% total-token reduction.
-
-I’m still being honest about the boundary: this is a development build, provider caching matters, and testing is still synthetic or low-risk. But the early evidence shows the approach is solving the right problem.
-
-I’m looking for developers who want to collaborate and Codex users/customers who want a memory system that stops repeating decisions, stops stale context drag and keeps project data compact.
+I’m being upfront about boundaries: this public build is limited to **synthetic data**, has no universal percentage-saving claim, and early beta token deltas came with ~99.07% provider prompt caching plus higher output/reasoning/uncached counts in the fresh-task arm (see `docs/EVIDENCE.md`). Cross-platform Linux/macOS validation, harder abstention/paraphrase benchmarks, and clean-machine setup feedback are the highest-value contributions.
 
 ## Brief Comment Reply
 
-I’m building MemoryCore Ai for Codex, a local MCP-backed memory layer that solves a real Codex problem: forgotten decisions, stale context drag, repeated loops and token waste. Early paired Codex testing showed a 38.65% input-token reduction and 37.38% total-token reduction, and the design keeps project memory compact, structured and source-checked.
+I’m building MemoryCore AI for Codex, a local MCP-backed memory layer aimed at reducing repeated context and keeping reviewed decisions source-checked. It’s currently a synthetic-only development build (Rust broker + SQLite/SQLCipher + TurboVec + local ONNX). Early single-trial numbers and their caveats (prompt caching, uncached/output increases) are documented transparently in `docs/EVIDENCE.md`.
 
 Repo: https://github.com/ufo8mycow14/memorycore-ai-for-codex
-
-Evidence note: https://github.com/ufo8mycow14/memorycore-ai-for-codex/blob/main/docs/EVIDENCE.md
 
 ## Suggested Places To Post
 
