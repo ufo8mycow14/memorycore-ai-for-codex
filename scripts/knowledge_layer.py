@@ -22,6 +22,7 @@ VERSION = "0.10.0-dev"
 MAX_ITEMS = 2000
 MAX_SOURCE = 1024 * 1024
 RELATIONS = {"supported_by", "applies_to", "contradicts", "depends_on"}
+_EXACT_ID_RE = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z]{2,12}[-_][0-9]{2,}(?![A-Za-z0-9_-])")
 
 
 def canonical(value):
@@ -457,12 +458,18 @@ class Knowledge:
                     expanded.update(group)
             candidates = self._candidates()
             source_items, source_cache = self._items("source"), {}
+            required_ids = {m.lower() for m in _EXACT_ID_RE.findall(query)}
             scored, excluded = [], {"stale": 0, "unverified": 0}
             for item in candidates:
                 row = self._memory(item["memory_id"])
                 payload = bm.verify_memory_row(row)
                 # Search includes details, output remains summary-first.
-                words = bm.tokenize(" ".join((payload["subject"], payload["summary"], payload["keywords"], bm.load_detail(self.conn, row))))
+                haystack = " ".join((payload["subject"], payload["summary"], payload["keywords"], bm.load_detail(self.conn, row)))
+                if required_ids:
+                    haystack_ids = {m.lower() for m in _EXACT_ID_RE.findall(haystack)}
+                    if not required_ids.issubset(haystack_ids):
+                        continue
+                words = bm.tokenize(haystack)
                 hits = len(words & (terms if mode == "lexical" else expanded))
                 if not terms or not hits:
                     continue

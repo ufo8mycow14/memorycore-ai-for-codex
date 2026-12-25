@@ -33,6 +33,12 @@ jobs:
         run: python -B -m unittest discover -s scripts -p "test*.py"
       - name: Standalone synthetic evaluation
         run: python -B -m scripts.evaluate_synthetic --output "$env:RUNNER_TEMP/memorycore-evaluation.json"
+      - name: Privacy and path guard
+        shell: pwsh
+        run: |
+          $files = git ls-files '*.py' '*.rs' '*.md' '*.toml' '*.yml' '*.yaml'
+          $hits = Select-String -Path $files -Pattern 'C:\\Users\\(?!<user>|example|runneradmin|demo)[A-Za-z0-9._-]+\\\.codex|@outlook\.com|@hotmail\.com|@gmail\.com' -ErrorAction SilentlyContinue
+          if ($hits) { $hits | Format-Table -AutoSize; exit 1 }
       - name: Rust tests
         run: cargo test --manifest-path rust-broker/Cargo.toml --locked --all-targets
       - name: Rust lint

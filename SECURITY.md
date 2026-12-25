@@ -23,4 +23,15 @@ I verify the pinned public inputs before conversion and the output against `scri
 - Retention and tombstones govern current memory state; logical deletion does not establish physical erasure from all backups.
 - Repository protections reduce unauthorised changes. They cannot guarantee immunity from owner-account compromise or actions by an authorised administrator.
 
+## Threat-model & OWASP mapping
+
+| Risk area | Reference | Mitigation & residual limit |
+| --- | --- | --- |
+| Indirect prompt injection in stored sources | OWASP `LLM01:2025` | Recalled context is returned as untrusted data separated from host instructions; digest-bound review and source hashes gate promotion. Residual limit: downstream models must still resist adversarial text. |
+| Memory & context poisoning | OWASP `ASI06:2026` | Scoped vaults, explicit proposal review, supersession links, tombstones and `pointer_only` rules limit cross-task or silent poisoning. Residual limit: an authorised reviewer accepting poisoned prose can still store it. |
+| Overreliance / hallucinated provenance | OWASP `LLM08:2025` / `LLM09:2026` | Source-bound freshness checks withhold changed or unavailable claims and abstain on missing exact IDs. Residual limit: matching hashes establish byte integrity, not factual truth. |
+| Secret screening false negatives | Local policy (`memory_policy.py`, `policy.rs`) | Regex/keyword checks catch common keys, tokens, headers, Luhn cards, IBAN/BSB and PEM blocks; high-entropy or novel formats without markers can bypass static screening. |
+| Windows local pipe & key boundary | Windows DPAPI / named pipes | DPAPI protects keys against offline disk inspection under another Windows account, not against processes running under the same user identity. Production IPC services should enforce `PIPE_REJECT_REMOTE_CLIENTS` where applicable. |
+| Reproducible Windows builds | SLSA v1.2 / Reproducible Builds | CI builds with `--locked`, SHA-pinned actions, `permissions: contents: read` and `clippy -D warnings`. Full deterministic MSVC receipts additionally require `/Brepro`, `/PDBALTPATH:%_PDB%`, `CARGO_INCREMENTAL=0`, and an isolated clean target directory. |
+
 I keep security-related changes reviewable and test scope, freshness, lifecycle and restoration behaviour with synthetic fixtures.
