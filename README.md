@@ -1,6 +1,6 @@
 # MemoryCore Ai - For Codex
 
-> **Active product: MemoryCore 3.1.0.** Use the [Rust CLI guide](v2/README.md) for Windows builds, private project memory, `mc review --summary`, optional stdio MCP and recovery. See the [assurance matrix](v2/ASSURANCE.md) for test scope and limits. The `v2/` source path and encrypted storage profile are retained for compatibility. The older Python reference below is not the live runtime.
+> **Active product: MemoryCore 3.3.0.** Use the [Rust CLI guide](v2/README.md) for Windows builds, private project memory, `mc review --summary`, `mc chats`, optional stdio MCP and recovery. See the [assurance matrix](v2/ASSURANCE.md) for test scope and limits. The `v2/` source path and encrypted storage profile are retained for compatibility. The older Python reference below is not the live runtime.
 
 [![MemoryCore AI architecture for Codex: an assistant sends a question to MemoryCore, which uses local embedding and reranking models, a TurboVec four-bit vector index and a SQLite or SQLCipher vault to return compact context with relevant facts and provenance.](docs/assets/memorycore-architecture.png)](docs/ARCHITECTURE.md)
 
@@ -139,7 +139,7 @@ I count token reduction as useful only when the answer remains correct and the f
 | Surface | Current position |
 | --- | --- |
 | Python 3.12+ | Reference CLI, tests, semantic host and MCP adapters. |
-| Rust | Native broker; Cargo lockfile included. Windows development has used Rust 1.98.0. |
+| Rust | Pure-Rust `v2/` CLI (`3.3.0` live) and earlier native broker; Cargo lockfile included. Windows builds use Rust `1.100.1`. |
 | SQLite / SQLCipher | Local persistence; encryption requires the SQLCipher feature and explicit key configuration. |
 | MCP over stdio | Dedicated, host-configured local adapter exposing one compact `memory` tool. Client compatibility still needs validation. |
 | OpenAI Codex | Primary intended client, through the local MCP adapter and explicit configuration helper. Automatic chat capture and control over platform history are not implemented. |
